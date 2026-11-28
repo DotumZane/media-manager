@@ -279,7 +279,8 @@
                     <select name="vpn_check_container" id="vpn-check-container" required>
                       <option value="">Loading containers…</option>
                     </select>
-                    <small>Usually qBittorrent. Its public IP must differ from your home internet IP, which Media Manager looks up from the Unraid host. The container needs curl and sh.</small>
+                    <small id="vpn-check-note-container">Usually qBittorrent. Its public IP must differ from your home internet IP, which Media Manager looks up from the Unraid host. The container needs curl and sh.</small>
+                    <small id="vpn-check-note-self" hidden>Checks Media Manager's own connection. Use this only when Media Manager is on the same VPN-routed network as the apps you protect (for example the same custom Unraid network). It keeps checking while your apps are stopped, so auto-restart works. If your apps use their own VPN, such as gluetun or a VPN built into qBittorrent, choose that container instead.</small>
                   </label>
                   <label class="field">
                     <span>Check every</span>

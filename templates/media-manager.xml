@@ -16,6 +16,9 @@
   <Category>MediaApp:Other Security:</Category>
   <Requires>ClamAV, Radarr, and Sonarr must be running separately. Mount the same media files in Media Manager and ClamAV. VPN Guard is optional and needs the Docker socket mount.</Requires>
   <Changes>
+### 1.2.0 (2026-11-27)
+- VPN Guard can check Media Manager's own connection. Choose "Media Manager (this app)" when Media Manager shares the VPN-routed network with your apps; it keeps checking while apps are stopped, so auto-restart works even when qBittorrent is in the stop list.
+
 ### 1.1.2 (2026-11-27)
 - VPN Guard now compares the checked container with your home internet IP, looked up from the Unraid host, instead of Media Manager's own IP. Fixes false VPN failures (and stopped apps) when Media Manager runs on a network that is routed through the VPN.
 

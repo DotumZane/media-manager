@@ -457,6 +457,38 @@ def home_ip():
         return value
 
 
+SELF_CHECK = "__media_manager__"
+SELF_CHECK_LABEL = "Media Manager"
+
+
+def self_public_ip():
+    """Public IP of Media Manager's own network connection."""
+    request = urllib.request.Request(
+        "https://api.ipify.org",
+        headers={"User-Agent": "MediaManager-VPNGuard/1.0"},
+    )
+    with urllib.request.urlopen(request, timeout=5) as response:
+        value = response.read(128).decode("ascii", "ignore").strip()
+    return str(ipaddress.ip_address(value))
+
+
+def find_check_target(containers, name):
+    """The container VPN Guard checks, or Media Manager itself."""
+    if name == SELF_CHECK:
+        return {"id": SELF_CHECK, "name": SELF_CHECK_LABEL, "running": True}
+    return next((item for item in containers if item["name"] == name), None)
+
+
+def check_target_ip(target):
+    if target["id"] == SELF_CHECK:
+        return self_public_ip()
+    return container_public_ip(target["id"])
+
+
+def check_target_label(name):
+    return SELF_CHECK_LABEL if name == SELF_CHECK else name
+
+
 def container_public_ip(container_id):
     encoded_id = quote(container_id, safe="")
     command = [
@@ -583,10 +615,7 @@ def run_vpn_check(trigger=True):
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
         try:
             containers = docker_container_records()
-            monitor = next(
-                (item for item in containers if item["name"] == settings["vpn_check_container"]),
-                None,
-            )
+            monitor = find_check_target(containers, settings["vpn_check_container"])
             if not monitor:
                 return set_vpn_status(
                     state="unavailable", enabled=settings["vpn_enabled"],
@@ -610,9 +639,9 @@ def run_vpn_check(trigger=True):
             except Exception:
                 check_error = "Could not look up your home internet IP from the Unraid host."
             try:
-                container_address = container_public_ip(monitor["id"])
+                container_address = check_target_ip(monitor)
             except Exception:
-                check_error = "The monitored container could not reach the public IP check service."
+                check_error = f"{monitor['name']} could not reach the public IP check service."
 
             if check_error:
                 return record_vpn_failure(
@@ -676,14 +705,14 @@ def run_vpn_recovery_check():
 
         now = time.time()
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
-        check_name = settings["vpn_check_container"]
+        check_name = check_target_label(settings["vpn_check_container"])
         check_address = ""
         container_address = ""
         reason = ""
         containers = []
         try:
             containers = docker_container_records()
-            monitor = next((item for item in containers if item["name"] == check_name), None)
+            monitor = find_check_target(containers, settings["vpn_check_container"])
             if not monitor:
                 reason = f"{check_name} was not found"
             elif not monitor["running"]:
@@ -691,7 +720,7 @@ def run_vpn_recovery_check():
             else:
                 try:
                     check_address = home_ip()
-                    container_address = container_public_ip(monitor["id"])
+                    container_address = check_target_ip(monitor)
                 except Exception:
                     reason = "the VPN check could not complete"
                 if not reason and check_address == container_address:

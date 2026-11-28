@@ -30,6 +30,8 @@ VPN Guard is optional. Unraid uses Docker to run apps such as qBittorrent in con
 
 To have apps come back on their own, turn on **Restart apps when the VPN is stable again** and choose how long the VPN must stay up (10 minutes by default). After a stop, VPN Guard keeps checking; once every check has passed for that long, it starts the containers it stopped and resumes normal protection. Any failed check restarts the countdown. It only starts containers that VPN Guard itself stopped. Auto-restart needs the container you check to keep running so it can confirm the VPN is back, so it cannot also be in the list of containers to stop. This fits setups where a VPN container (for example gluetun) is checked and the apps that route through it are stopped.
 
+If Media Manager runs on the same VPN-routed network as your apps (for example a custom Unraid network that your router sends through the VPN), choose **Media Manager (this app)** as the container to check. VPN Guard then checks Media Manager's own connection, which never stops, so you can stop qBittorrent and still use auto-restart. Don't use this option if your apps have their own VPN (such as gluetun or a VPN built into qBittorrent) while Media Manager is on a normal network; check that VPN container instead.
+
 Docker socket access is powerful: anyone who can control it can gain root-level control of the Unraid host. Keep Media Manager on a trusted network, use a strong password, and only add the socket mapping if you use VPN Guard. The Docker socket is not needed for Media Manager's media scanning and import features.
 
 ## Container image

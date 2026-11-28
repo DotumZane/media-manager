@@ -291,6 +291,14 @@ function renderVpnStatus(status = {}) {
   indicator.setAttribute("aria-label", "VPN Guard " + vpnLabel(state).toLowerCase());
 }
 
+const SELF_CHECK = "__media_manager__";
+
+function updateCheckTargetNote() {
+  const self = form.elements.vpn_check_container.value === SELF_CHECK;
+  document.querySelector("#vpn-check-note-container").hidden = self;
+  document.querySelector("#vpn-check-note-self").hidden = !self;
+}
+
 function renderVpnContainers(containers) {
   const monitorSelect = document.querySelector("#vpn-check-container");
   const currentMonitor = monitorSelect.value || vpnConfigCheckContainer;
@@ -304,9 +312,13 @@ function renderVpnContainers(containers) {
   monitorSelect.replaceChildren();
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = vpnContainers.length ? "Choose a container" : "No containers available";
+  placeholder.textContent = "Choose what to check";
   monitorSelect.append(placeholder);
-  if (currentMonitor && !vpnContainers.some((item) => item.name === currentMonitor)) {
+  const selfOption = document.createElement("option");
+  selfOption.value = SELF_CHECK;
+  selfOption.textContent = "Media Manager (this app) · always running";
+  monitorSelect.append(selfOption);
+  if (currentMonitor && currentMonitor !== SELF_CHECK && !vpnContainers.some((item) => item.name === currentMonitor)) {
     const missing = document.createElement("option");
     missing.value = currentMonitor;
     missing.textContent = currentMonitor + " (not found)";
@@ -319,6 +331,7 @@ function renderVpnContainers(containers) {
     monitorSelect.append(option);
   }
   monitorSelect.value = currentMonitor;
+  updateCheckTargetNote();
 
   const list = document.querySelector("#vpn-shutdown-list");
   list.replaceChildren();
@@ -517,6 +530,7 @@ form.addEventListener("change", (event) => {
   updateNavStatus("radarr");
   updateNavStatus("sonarr");
   if (event.target === form.elements.vpn_check_container) {
+    updateCheckTargetNote();
     renderVpnContainers(vpnContainers);
     updateDirtyState();
   }
