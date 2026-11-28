@@ -22,17 +22,17 @@ By default clamd only scans the first part of large files: `MaxFileSize` is 100 
 
 If ClamAV is unreachable, times out, or returns an error, the download is not rejected. Media Manager logs a `SCAN RETRY` event and checks it again on the next cycle. Increase the ClamAV scan timeout on the Scanner page (default 900 seconds) if large files time out.
 
-Set a unique WEB_PASSWORD in the template. Open http://<Unraid-IP>:18473 and sign in through the Media Manager login page with username admin and the password you set. The app uses a private, time-limited browser session and provides a Sign out button. The setup page can check paths and service connections before saving.
+Set a unique WEB_PASSWORD in the template. Open http://<Unraid-IP>:18473 and sign in through the Media Manager login page with username admin and the password you set. The app uses a private, time-limited browser session and provides a Sign out button. After 5 failed sign-ins from the same address, sign-in from that address is paused for 15 minutes and the Activity log records it. The setup page can check paths and service connections before saving.
 
 ### VPN Guard
 
-VPN Guard is optional. Unraid uses Docker to run apps such as qBittorrent in containers. The Unraid template pre-fills the Docker socket path (`/var/run/docker.sock`) so VPN Guard can list containers and stop the ones you select. Remove that path if you do not want Media Manager to control containers. The UI lets you choose one container to check and which containers to stop after consecutive failures. It checks every 5 seconds by default and requires three failures before stopping anything. A triggered guard stays tripped until you re-arm it; re-arming does not restart stopped containers.
+VPN Guard is optional. Unraid uses Docker to run apps such as qBittorrent in containers. VPN Guard needs the Docker socket to list containers and stop the ones you select. The template leaves it off by default: edit the container, turn on Advanced View, and set the Docker socket path to `/var/run/docker.sock`. The UI lets you choose one container to check and which containers to stop after consecutive failures. It checks every 5 seconds by default and requires three failures before stopping anything. A triggered guard stays tripped until you re-arm it; re-arming does not restart stopped containers.
 
-Docker socket access is powerful: anyone who can control it can gain root-level control of the Unraid host. Keep Media Manager on a trusted network, use a strong password, and remove the socket mapping if you do not want VPN Guard to control containers. The Docker socket is not needed for Media Manager's media scanning and import features.
+Docker socket access is powerful: anyone who can control it can gain root-level control of the Unraid host. Keep Media Manager on a trusted network, use a strong password, and only add the socket mapping if you use VPN Guard. The Docker socket is not needed for Media Manager's media scanning and import features.
 
 ## Container image
 
-The image is published as ghcr.io/dotumzane/media-manager:latest. The workflow also publishes commit-tagged images for rollback and pinning.
+The image is published as ghcr.io/dotumzane/media-manager:latest. Releases are also published under their version tag (for example `:v1.0.0`), and every commit gets a `:sha-<commit>` tag for rollback. To stay on one release, change the template's Repository to a version tag. The release notes are in the template's Changes section, which Unraid shows on the Docker page.
 
 ## Credentials and Git
 

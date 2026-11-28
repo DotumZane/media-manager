@@ -27,6 +27,10 @@ SESSION_COOKIE = "media_manager_session"
 SESSION_TTL_SECONDS = 12 * 60 * 60
 SESSION_LOCK = threading.RLock()
 SESSIONS = {}
+LOGIN_MAX_FAILURES = 5
+LOGIN_WINDOW_SECONDS = 15 * 60
+LOGIN_LOCK = threading.Lock()
+LOGIN_FAILURES = {}
 
 
 def default_settings():
@@ -687,6 +691,42 @@ def create_session():
     return token
 
 
+def login_retry_after(client_ip):
+    """Seconds until this address may try again, or 0 if it is not locked."""
+    now = time.time()
+    with LOGIN_LOCK:
+        recent = [t for t in LOGIN_FAILURES.get(client_ip, []) if now - t < LOGIN_WINDOW_SECONDS]
+        if recent:
+            LOGIN_FAILURES[client_ip] = recent
+        else:
+            LOGIN_FAILURES.pop(client_ip, None)
+        if len(recent) < LOGIN_MAX_FAILURES:
+            return 0
+        return max(1, int(recent[0] + LOGIN_WINDOW_SECONDS - now))
+
+
+def record_login_failure(client_ip):
+    now = time.time()
+    with LOGIN_LOCK:
+        if len(LOGIN_FAILURES) > 10000:
+            for key in [k for k, v in LOGIN_FAILURES.items() if now - v[-1] >= LOGIN_WINDOW_SECONDS]:
+                LOGIN_FAILURES.pop(key, None)
+        failures = [t for t in LOGIN_FAILURES.get(client_ip, []) if now - t < LOGIN_WINDOW_SECONDS]
+        failures.append(now)
+        LOGIN_FAILURES[client_ip] = failures[-LOGIN_MAX_FAILURES:]
+        locked = len(failures) == LOGIN_MAX_FAILURES
+    if locked:
+        log(
+            f"LOGIN LOCKED: {LOGIN_MAX_FAILURES} failed sign-ins from {client_ip}. "
+            f"Sign-in from that address is paused for {LOGIN_WINDOW_SECONDS // 60} minutes."
+        )
+
+
+def clear_login_failures(client_ip):
+    with LOGIN_LOCK:
+        LOGIN_FAILURES.pop(client_ip, None)
+
+
 def session_is_valid(token):
     if not token:
         return False
@@ -873,6 +913,15 @@ class SetupHandler(BaseHTTPRequestHandler):
                     "message": "Set WEB_PASSWORD in the Unraid container settings to enable sign-in.",
                 })
                 return
+            client_ip = self.client_address[0]
+            retry_after = login_retry_after(client_ip)
+            if retry_after:
+                minutes = (retry_after + 59) // 60
+                self.send_json(429, {
+                    "ok": False,
+                    "message": f"Too many failed sign-ins. Try again in {minutes} minute{'s' if minutes != 1 else ''}.",
+                }, [("Retry-After", str(retry_after))])
+                return
             try:
                 payload = self.read_json()
             except ValueError as exc:
@@ -885,8 +934,10 @@ class SetupHandler(BaseHTTPRequestHandler):
             username_ok = hmac.compare_digest(username_bytes, b"admin")
             password_ok = hmac.compare_digest(password_bytes, expected.encode("utf-8"))
             if not (username_ok and password_ok):
+                record_login_failure(client_ip)
                 self.send_json(401, {"ok": False, "message": "The username or password is incorrect."})
                 return
+            clear_login_failures(client_ip)
             token = create_session()
             cookie_value = (
                 f"{SESSION_COOKIE}={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; "
@@ -964,7 +1015,7 @@ def log(msg):
     print(f"[{timestamp}] {msg}", flush=True)
 
     upper = msg.upper()
-    if upper.startswith(("ERROR", "REJECTED", "IMPORT RETRY")):
+    if upper.startswith(("ERROR", "REJECTED", "IMPORT RETRY", "LOGIN LOCKED")):
         level = "error"
     elif upper.startswith("SCAN RETRY"):
         level = "working"

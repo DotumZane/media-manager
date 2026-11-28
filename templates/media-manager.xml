@@ -8,18 +8,27 @@
   <Privileged>false</Privileged>
   <Icon>https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.png</Icon>
   <WebUI>http://[IP]:[PORT:8080]</WebUI>
-  <Overview>Configure and run MediaValidator with a guided web setup page.</Overview>
+  <Overview>Checks every finished download before it reaches your library. Media Manager watches your completed Movies and TV folders, scans each file with ClamAV, confirms videos are real with ffprobe, and blocks downloads that contain risky files such as .exe, .scr or archives. Clean media is staged in a quarantine folder and handed to Radarr or Sonarr to import; rejected downloads get a report explaining why. A guided web page sets up folders, ClamAV, Radarr and Sonarr and tests each connection, and an activity log shows everything it has checked. Optional VPN Guard checks that a download client such as qBittorrent is still behind its VPN and stops the containers you choose if it is not.</Overview>
   <Support>https://github.com/DotumZane/media-manager/issues</Support>
   <Project>https://github.com/DotumZane/media-manager</Project>
   <TemplateURL>https://raw.githubusercontent.com/DotumZane/media-manager/main/templates/media-manager.xml</TemplateURL>
   <ReadMe>https://raw.githubusercontent.com/DotumZane/media-manager/main/README.md</ReadMe>
-  <Category>Tools:Utilities</Category>
+  <Category>MediaApp:Other Security:</Category>
   <Requires>ClamAV, Radarr, and Sonarr must be running separately. Mount the same media files in Media Manager and ClamAV. VPN Guard is optional and needs the Docker socket mount.</Requires>
+  <Changes>
+### 1.0.0 (2026-11-27)
+- First Community Apps release.
+- ClamAV outages, errors and timeouts now retry the download instead of rejecting it. The ClamAV scan timeout is configurable (default 900 seconds).
+- Downloads larger than ClamAV's scan limits are rejected with a clear message when AlertExceedsMax is on.
+- Sign-in pauses for 15 minutes after 5 failed attempts from the same address.
+- The Docker socket for VPN Guard is now opt-in (Advanced View) instead of mapped by default.
+- PNG icon so the Docker page shows the app icon.
+</Changes>
   <MinVer>6.12</MinVer>
   <License>MIT</License>
   <Config Name="Setup UI Port" Target="8080" Default="18473" Mode="tcp" Description="Unraid host port for the setup page." Type="Port" Display="always" Required="true" Mask="false"/>
   <Config Name="Appdata" Target="/state" Default="/mnt/user/appdata/media-manager" Mode="rw" Description="Persistent settings and validator history. Keep this mapping during updates." Type="Path" Display="always" Required="true" Mask="false"/>
-  <Config Name="Docker socket (VPN Guard)" Target="/var/run/docker.sock" Default="/var/run/docker.sock" Mode="rw" Description="Pre-filled for VPN Guard to list containers and stop the ones you select. Remove this path if you do not want Media Manager to control containers." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Docker socket (VPN Guard, optional)" Target="/var/run/docker.sock" Default="" Mode="rw" Description="Leave blank unless you use VPN Guard. Set to /var/run/docker.sock to let VPN Guard list containers and stop the ones you select. This gives Media Manager root-level control of the host." Type="Path" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Media Data Root" Target="/data" Default="/mnt/user/data" Mode="rw" Description="Common host folder containing Downloads/Complete and Quarantine. Keep both under this mount for hardlinks; change to your existing data share." Type="Path" Display="always" Required="true" Mask="false"/>
   <Config Name="Web UI Password" Target="WEB_PASSWORD" Default="" Description="Required password for the setup page. Username is admin." Type="Variable" Display="always" Required="true" Mask="true"/>
 </Container>

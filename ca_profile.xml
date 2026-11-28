@@ -1,5 +1,5 @@
 <CommunityApplications>
-  <Profile>Media Manager provides a guided Unraid setup page for MediaValidator. Configure media folders, ClamAV, scan timing, Radarr, and Sonarr, then test connections before saving. For support, use the GitHub Issues page linked from the application template.</Profile>
+  <Profile>Media Manager checks finished downloads with ClamAV and ffprobe, blocks risky files, and hands clean media to Radarr and Sonarr. It includes a guided setup page, an activity log, and optional VPN Guard for download clients. For support, use the GitHub Issues page linked from the application template.</Profile>
   <Icon>https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.png</Icon>
   <WebPage>https://github.com/DotumZane/media-manager</WebPage>
 </CommunityApplications>
