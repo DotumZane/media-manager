@@ -6,7 +6,7 @@
   <MyIP/>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <Icon>https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.svg</Icon>
+  <Icon>https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.png</Icon>
   <WebUI>http://[IP]:[PORT:8080]</WebUI>
   <Overview>Configure and run MediaValidator with a guided web setup page.</Overview>
   <Support>https://github.com/DotumZane/media-manager/issues</Support>
