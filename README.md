@@ -9,6 +9,7 @@ It runs as a single Docker container on Unraid and is set up from its own web pa
 - [Install](#install)
 - [First-time setup](#first-time-setup)
 - [VPN Guard (optional)](#vpn-guard-optional)
+- [Notifications and health](#notifications-and-health)
 - [Using it day to day](#using-it-day-to-day)
 - [Troubleshooting](#troubleshooting)
 - [Settings reference](#settings-reference)
@@ -218,6 +219,32 @@ Turn on **Enable VPN Guard**, click **Save changes**, then click **Check now**. 
 
 To find your home IP, VPN Guard runs a helper container for about a second every 5 minutes, named `media-manager-ipcheck-…`. You may spot it briefly in the Docker tab. It removes itself.
 
+## Notifications and health
+
+### Unraid notifications
+
+Media Manager can send real Unraid notifications. They appear in the Unraid notification bell and go to any email or push alerts you've set up under **Settings → Notifications** in Unraid.
+
+1. Connect the Docker socket, the same as for [VPN Guard](#connect-it-to-docker).
+2. Open **Notifications**, turn on **Send Unraid notifications**, and click **Save changes**.
+3. Click **Send test notification**. "Media Manager: Test notification" should appear in the Unraid bell.
+
+You're notified when:
+
+- **VPN Guard stops apps.** This is sent right away as an alert. You're also told when VPN Guard restarts them.
+- **Radarr or Sonarr imports keep failing**, for example because the app is down or its IP changed.
+- **ClamAV can't scan downloads.**
+- **Each problem is fixed** ("Resolved: …").
+
+Problems are only reported once they've lasted **15 minutes** (change this under **Notify when a problem lasts**). Brief hiccups that fix themselves don't send anything.
+
+To send a notification, Media Manager briefly starts a helper container from its own image. The helper runs Unraid's `notify` command on the server and removes itself; you may spot `media-manager-notify-…` for a moment in the Docker tab.
+
+### Health at a glance
+
+- **Top of the Media Manager page:** shows "Everything is working" (green), or the current problem and how long it has lasted (orange). It turns red if VPN Guard has stopped apps.
+- **Docker health check:** Docker marks Media Manager **unhealthy** when a problem has lasted past the notification delay, or when VPN Guard has stopped apps. Recent Unraid versions show this on the Docker page.
+
 ## Using it day to day
 
 - **Activity → Media history** lists every download with its result: approved, rejected, waiting to import, or imported.
@@ -258,6 +285,7 @@ Still stuck? [Open an issue](https://github.com/DotumZane/media-manager/issues) 
 | VPN check every | 5 s | 5–120 |
 | VPN failures before stopping | 3 | 1–10 |
 | VPN stable for (auto-restart) | 10 min | 1–1440 |
+| Notify when a problem lasts | 15 min | 1–1440 |
 
 Settings are stored in `/state/config.json` and history in `/state/validator.db`, inside your appdata folder. Most settings can also be pre-set with environment variables (`INPUT`, `QUARANTINE`, `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SCAN_ROOT`, `CLAMAV_TIMEOUT`, `RADARR_URL`, `RADARR_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`, `RADARR_IMPORT_ROOT`, `SONARR_IMPORT_ROOT`, `SCAN_INTERVAL`, `SETTLE_SECONDS`, `IMPORT_RETRY_SECONDS`). Anything saved on the setup page takes precedence. `UMASK` (default `002`) controls the permissions of new files and folders.
 

@@ -115,6 +115,8 @@ button { cursor: pointer; }
 .topbar-status { gap: 8px; color: #66736b; font-family: "DM Mono", monospace; font-size: 11px; }
 .service-dot { width: 7px; height: 7px; border-radius: 50%; background: #d3a05e; box-shadow: 0 0 0 4px #f5eee2; }
 .service-dot.online { background: #52a176; box-shadow: 0 0 0 4px #e2f0e5; }
+.service-dot.warning { background: #d3a05e; box-shadow: 0 0 0 4px #f5eee2; }
+.notify-list { margin: 4px 0 0; padding-left: 18px; color: #4f5d55; font-size: 12px; font-weight: 400; line-height: 1.7; }
 .service-dot.error { background: #c4675d; box-shadow: 0 0 0 4px #f6e6e3; }
 .topbar-actions { gap: 13px; }
 .save-state { color: #66736b; font-size: 11px; white-space: nowrap; }

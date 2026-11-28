@@ -21,4 +21,9 @@ ENV WEB_HOST=0.0.0.0 \
 
 EXPOSE 8080
 
+# Unhealthy when a problem (ClamAV, imports) has lasted past the notification
+# delay, or VPN Guard has stopped apps. /api/healthz returns no details.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=2 \
+    CMD python3 -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/healthz' % os.getenv('WEB_PORT', '8080'), timeout=8)" || exit 1
+
 CMD ["python", "-u", "/app/validator.py"]

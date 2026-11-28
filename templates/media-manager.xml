@@ -22,6 +22,11 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.4.0 (2026-11-28)
+- Unraid notifications (opt-in, uses the Docker socket): VPN Guard stopping or restarting apps, imports failing, ClamAV not scanning, and when each problem is fixed. Problems are reported once they last 15 minutes (adjustable). Includes a Send test notification button.
+- Health summary at the top of the page.
+- Docker health check: Media Manager is marked unhealthy while a problem has lasted past the notification delay or VPN Guard has stopped apps.
+
 ### 1.3.0 (2026-11-28)
 - Media Manager no longer runs as root. It starts as root only to hand old root-owned files to the app user, then switches permanently to PUID:PGID (99:100 by default, like other Unraid apps). Fixes Radarr and Sonarr failing to move imported files with "Permission denied".
 - Activity shows why an import is stuck (for example "Sonarr: could not connect (no route to host)") and hints when Radarr or Sonarr accepted an import but hasn't finished it.

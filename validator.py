@@ -63,6 +63,8 @@ def default_settings():
         "vpn_failure_threshold": "3",
         "vpn_auto_restart": False,
         "vpn_restart_after_minutes": "10",
+        "notify_enabled": False,
+        "notify_after_minutes": "15",
     }
 
 
@@ -83,6 +85,8 @@ def normalize_settings(raw):
 
     if not isinstance(settings["vpn_enabled"], bool):
         raise ValueError("VPN Guard enabled must be true or false.")
+    if not isinstance(settings["notify_enabled"], bool):
+        raise ValueError("Notifications on/off must be true or false.")
     if not isinstance(settings["vpn_auto_restart"], bool):
         raise ValueError("Auto-restart must be true or false.")
     for field in ("vpn_check_container",):
@@ -126,6 +130,7 @@ def normalize_settings(raw):
         ("vpn_check_interval", 5, 120),
         ("vpn_failure_threshold", 1, 10),
         ("vpn_restart_after_minutes", 1, 1440),
+        ("notify_after_minutes", 1, 1440),
     ):
         try:
             settings[field] = int(settings[field])
@@ -563,6 +568,125 @@ def check_target_label(name):
     return SELF_CHECK_LABEL if name == SELF_CHECK else name
 
 
+UNRAID_NOTIFY = "/usr/local/emhttp/webGui/scripts/notify"
+NOTIFY_EVENT = "Media Manager"
+
+
+def send_unraid_notification(subject, description, importance="normal"):
+    """Send a real Unraid notification (bell, email and agents).
+
+    A short-lived helper from Media Manager's image runs Unraid's own notify
+    script on the host through chroot. Needs the Docker socket.
+    """
+    if importance not in ("normal", "warning", "alert"):
+        importance = "normal"
+    created = docker_request(
+        "POST",
+        f"/containers/create?name=media-manager-notify-{secrets.token_hex(4)}",
+        {
+            "Image": own_image(),
+            "User": "0:0",
+            "Entrypoint": ["chroot", "/host", UNRAID_NOTIFY],
+            "Cmd": [
+                "-e", NOTIFY_EVENT,
+                "-s", subject[:200],
+                "-d", description[:500],
+                "-i", importance,
+            ],
+            "Labels": {"net.mediamanager.helper": "notify"},
+            "HostConfig": {"NetworkMode": "host", "Binds": ["/:/host"]},
+        },
+        timeout=10,
+    )
+    helper_id = json.loads(created.decode("utf-8"))["Id"]
+    encoded = quote(helper_id, safe="")
+    try:
+        docker_request("POST", f"/containers/{encoded}/start", timeout=10, ok_statuses=(304,))
+        waited = json.loads(docker_request("POST", f"/containers/{encoded}/wait", timeout=60).decode("utf-8"))
+        if waited.get("StatusCode") != 0:
+            output = docker_stdout(docker_request(
+                "GET", f"/containers/{encoded}/logs?stdout=1&stderr=1", timeout=10
+            ))
+            raise RuntimeError(
+                "Unraid's notify script did not run"
+                + (f": {output[:160]}" if output else ". Is this an Unraid server?")
+            )
+    finally:
+        try:
+            docker_request("DELETE", f"/containers/{encoded}?force=1", timeout=10)
+        except Exception:
+            pass
+
+
+def notify(subject, description, importance="normal"):
+    """Send in the background if notifications are on; never blocks the caller."""
+    with CONFIG_LOCK:
+        enabled = CONFIG["notify_enabled"]
+    if not enabled:
+        return
+
+    def worker():
+        try:
+            send_unraid_notification(subject, description, importance)
+            log(f"NOTIFY: Sent Unraid notification: {subject}")
+        except Exception as exc:
+            reason = docker_connection_message(exc) if isinstance(exc, OSError) else str(exc)[:200]
+            log(f"NOTIFY ERROR: Could not send Unraid notification ({reason.rstrip('.')}).")
+
+    threading.Thread(target=worker, name="notify", daemon=True).start()
+
+
+PROBLEMS_LOCK = threading.Lock()
+PROBLEMS = {}
+
+
+def problem_set(key, title, detail):
+    """Record an ongoing problem; notified once it has lasted notify_after_minutes."""
+    with PROBLEMS_LOCK:
+        current = PROBLEMS.get(key)
+        if current:
+            current["detail"] = detail
+            current["title"] = title
+        else:
+            PROBLEMS[key] = {"title": title, "detail": detail, "since": time.time(), "notified": False}
+
+
+def problem_clear(key, recovered_message):
+    with PROBLEMS_LOCK:
+        current = PROBLEMS.pop(key, None)
+    if current and current["notified"]:
+        notify(f"Resolved: {current['title']}", recovered_message, "normal")
+
+
+def check_problems():
+    """Notify about problems that have lasted long enough (called every scan cycle)."""
+    with CONFIG_LOCK:
+        after = CONFIG["notify_after_minutes"] * 60
+    due = []
+    now = time.time()
+    with PROBLEMS_LOCK:
+        for problem in PROBLEMS.values():
+            if not problem["notified"] and now - problem["since"] >= after:
+                problem["notified"] = True
+                due.append(dict(problem))
+    for problem in due:
+        minutes = max(1, int((now - problem["since"]) // 60))
+        notify(problem["title"], f"{problem['detail']} (for {minutes} minute{'s' if minutes != 1 else ''})", "warning")
+
+
+def health_problems():
+    now = time.time()
+    with PROBLEMS_LOCK:
+        items = [
+            {"title": p["title"], "detail": p["detail"], "minutes": int((now - p["since"]) // 60)}
+            for p in PROBLEMS.values()
+        ]
+    status = read_vpn_status()
+    if status.get("tripped"):
+        items.insert(0, {"title": "VPN Guard stopped apps", "detail": status.get("last_message", ""), "minutes": 0})
+    return items
+
+
 def container_public_ip(container_id):
     encoded_id = quote(container_id, safe="")
     command = [
@@ -670,6 +794,7 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         recovery_started=0, restart_at="",
     )
     log("ERROR " + message)
+    notify("VPN Guard stopped apps", message, "alert")
     return read_vpn_status()
 
 
@@ -851,6 +976,7 @@ def run_vpn_recovery_check():
         if errors:
             message += " Could not start: " + "; ".join(errors) + "."
         log(("ERROR VPN GUARD: " if errors else "VPN GUARD: ") + message)
+        notify("VPN Guard restarted apps", message, "warning" if errors else "normal")
         return set_vpn_status(
             state="protected", enabled=settings["vpn_enabled"], tripped=False,
             last_check=timestamp, check_ok=True,
@@ -1133,6 +1259,14 @@ class SetupHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/healthz":
+            # Unauthenticated, for Docker's health check: no details.
+            healthy = not any(
+                item["minutes"] * 60 >= CONFIG["notify_after_minutes"] * 60 or item["title"] == "VPN Guard stopped apps"
+                for item in health_problems()
+            )
+            self.send_json(200 if healthy else 503, {"ok": healthy})
+            return
         if path == "/api/session":
             configured = bool(os.getenv("WEB_PASSWORD", ""))
             self.send_json(200, {
@@ -1166,7 +1300,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, "settings": public_settings()})
             return
         if path == "/api/health":
-            self.send_json(200, {"ok": True})
+            self.send_json(200, {"ok": True, "problems": health_problems()})
             return
         if path == "/api/vpn":
             try:
@@ -1292,6 +1426,19 @@ class SetupHandler(BaseHTTPRequestHandler):
             if path == "/api/vpn/check":
                 result = run_vpn_check(trigger=CONFIG["vpn_enabled"])
                 self.send_json(200, {"ok": result["state"] not in ("unavailable", "warning", "tripped"), "status": result})
+                return
+
+            if path == "/api/notify/test":
+                try:
+                    send_unraid_notification(
+                        "Test notification",
+                        "If you can read this, Media Manager can send Unraid notifications.",
+                    )
+                    log("NOTIFY: Sent a test Unraid notification.")
+                    self.send_json(200, {"ok": True, "message": "Sent. Check the Unraid notification bell."})
+                except Exception as exc:
+                    message = docker_connection_message(exc) if isinstance(exc, OSError) else str(exc)[:200]
+                    self.send_json(200, {"ok": False, "message": f"Could not send: {message}"})
                 return
 
             if path == "/api/vpn/rearm":
@@ -1422,6 +1569,7 @@ SCAN_RETRIES = {}
 
 
 def note_scan_retry(signature, label, reason):
+    problem_set("clamav", "ClamAV is not scanning", f"Downloads are waiting to be scanned: {reason}")
     # Log the first failure, then at most every SCAN_RETRY_LOG_SECONDS,
     # so a ClamAV outage does not flood the activity log every cycle.
     now = time.time()
@@ -1929,9 +2077,15 @@ def log_import_round(failures, accepted, now):
                 f"{problem['reason']}. Trying again every {retry_interval_text()}."
             )
             IMPORT_PROBLEMS[app] = {"reason": problem["reason"], "logged": now}
+        count = problem["count"]
+        problem_set(
+            f"imports:{app}", f"{app} imports are failing",
+            f"{problem['reason']}. {count} download{'s' if count != 1 else ''} waiting to import.",
+        )
     for app in accepted - set(failures):
         if IMPORT_PROBLEMS.pop(app, None):
             log(f"IMPORT RESUMED: {app} is accepting imports again.")
+        problem_clear(f"imports:{app}", f"{app} is accepting imports again.")
 
 
 def process_pending_imports():
@@ -2135,6 +2289,8 @@ def process_job(category, entry):
             # next scan cycle tries again once ClamAV is reachable.
             note_scan_retry(signature, label, reason)
             return
+
+        problem_clear("clamav", "ClamAV is scanning downloads again.")
 
         if verdict != "clean":
 
@@ -2364,6 +2520,7 @@ while True:
         scan_category("Movies")
         scan_category("TV")
         process_pending_imports()
+        check_problems()
     except Exception as exc:
         log(f"Scan-cycle error: {exc}")
     time.sleep(SCAN_INTERVAL)

@@ -18,6 +18,7 @@ const settingNames = [
   "sonarr_url", "sonarr_api_key", "sonarr_import_root", "scan_interval",
   "settle_seconds", "import_retry_seconds", "vpn_check_container",
   "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
+  "notify_after_minutes",
 ];
 
 const pages = {
@@ -46,6 +47,11 @@ const pages = {
     title: "Activity",
     description: "Review processed media, imports, and recent Media Manager events.",
   },
+  notifications: {
+    kicker: "MONITORING / NOTIFICATIONS",
+    title: "Notifications",
+    description: "Choose when Media Manager sends Unraid notifications.",
+  },
   "vpn-guard": {
     kicker: "MONITORING / VPN GUARD",
     title: "VPN Guard",
@@ -60,6 +66,7 @@ function formSettings() {
   for (const name of settingNames) values[name] = form.elements[name].value.trim();
   values.vpn_enabled = form.elements.vpn_enabled.checked;
   values.vpn_auto_restart = form.elements.vpn_auto_restart.checked;
+  values.notify_enabled = form.elements.notify_enabled.checked;
   values.vpn_shutdown_containers = Array.from(
     document.querySelectorAll("[data-vpn-shutdown-container]:checked"),
     (input) => input.value,
@@ -527,7 +534,55 @@ document.querySelector("#activity-older").addEventListener("click", () => {
 });
 window.setInterval(() => {
   if (activePage === "activity") loadActivity(true);
+  loadHealth();
 }, 15000);
+
+function durationText(minutes) {
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `for ${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return `for ${hours} h ${minutes % 60} min`;
+}
+
+async function loadHealth() {
+  const state = document.querySelector("#service-state");
+  const dot = document.querySelector("#service-dot");
+  try {
+    const response = await requestJSON("/api/health");
+    const problems = response.problems || [];
+    dot.classList.remove("online", "error", "warning");
+    if (!problems.length) {
+      state.textContent = "Everything is working";
+      state.title = "";
+      dot.classList.add("online");
+      return;
+    }
+    const first = problems[0];
+    const more = problems.length > 1 ? ` (+${problems.length - 1} more)` : "";
+    state.textContent = `${first.title} ${durationText(first.minutes)}${more}`;
+    state.title = problems.map((item) => `${item.title}: ${item.detail}`).join("\n");
+    dot.classList.add(first.title === "VPN Guard stopped apps" ? "error" : "warning");
+  } catch (error) {
+    dot.classList.remove("online", "warning");
+    dot.classList.add("error");
+    state.textContent = "Can't reach Media Manager";
+  }
+}
+
+document.querySelector("#notify-test").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const result = document.querySelector("#result-notify");
+  button.disabled = true;
+  setResult(result, "Sending…");
+  try {
+    const response = await requestJSON("/api/notify/test", {});
+    setResult(result, response.message, response.ok ? "success" : "error");
+  } catch (error) {
+    setResult(result, error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
 
 form.addEventListener("input", () => {
   updateDirtyState();
@@ -552,6 +607,7 @@ function fillSettings(settings) {
   }
   form.elements.vpn_enabled.checked = Boolean(settings.vpn_enabled);
   form.elements.vpn_auto_restart.checked = Boolean(settings.vpn_auto_restart);
+  form.elements.notify_enabled.checked = Boolean(settings.notify_enabled);
   vpnConfigCheckContainer = settings.vpn_check_container || "";
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
   setKeyState("Radarr", settings.radarr_api_key_set);
@@ -565,8 +621,7 @@ async function loadSettings() {
     await loadVpnData();
     savedSignature = signature();
     updateDirtyState();
-    document.querySelector("#service-state").textContent = "MediaValidator online";
-    document.querySelector("#service-dot").classList.add("online");
+    loadHealth();
   } catch (error) {
     document.querySelector("#service-state").textContent = "Could not load settings";
     document.querySelector("#service-dot").classList.add("error");

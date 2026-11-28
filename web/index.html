@@ -39,6 +39,9 @@
             <span class="nav-icon vpn-icon" aria-hidden="true">⛨</span><span class="nav-label">VPN Guard</span>
             <span class="nav-status" id="vpn-nav-status" aria-label="VPN Guard is off"></span>
           </button>
+          <button class="nav-item" type="button" data-page-target="notifications" aria-current="false">
+            <span class="nav-icon" aria-hidden="true">◔</span><span class="nav-label">Notifications</span>
+          </button>
           <button class="nav-item" type="button" data-page-target="activity" aria-current="false">
             <span class="nav-icon" aria-hidden="true">≋</span><span class="nav-label">Activity</span>
           </button>
@@ -323,6 +326,41 @@
                 <p class="vpn-check-note">When VPN Guard is enabled, Check now counts as a live check and can trigger the shutdown rule.</p>
 
                 <div class="vpn-security-note"><strong>After a stop</strong><span>With auto-restart on, VPN Guard starts the stopped apps itself once the VPN is stable. Otherwise, start them yourself and click Re-arm after a stop so checks continue. Re-arming never starts apps.</span></div>
+              </div>
+            </section>
+            <section class="settings-page" data-settings-page="notifications" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">◔</div>
+                  <div><h2>Unraid notifications</h2><p>Get told when something needs attention, in the Unraid bell and through any email or push alerts you've set up in Unraid.</p></div>
+                </div>
+                <label class="toggle-field">
+                  <input name="notify_enabled" type="checkbox" />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Send Unraid notifications</strong><small>Uses the Docker connection (the same one VPN Guard uses) to run Unraid's own notify command.</small></span>
+                </label>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Notify when a problem lasts</span>
+                    <div class="input-suffix"><input name="notify_after_minutes" type="number" min="1" max="1440" required /><span>minutes</span></div>
+                    <small>Short hiccups that fix themselves don't send anything. Docker also marks Media Manager unhealthy after this long.</small>
+                  </label>
+                  <div class="field">
+                    <span>You'll be notified when</span>
+                    <ul class="notify-list">
+                      <li>VPN Guard stops apps (right away) or restarts them</li>
+                      <li>Radarr or Sonarr imports keep failing</li>
+                      <li>ClamAV can't scan downloads</li>
+                      <li>…and again when each problem is fixed</li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" id="notify-test">Send test notification</button>
+                    <span class="test-result" id="result-notify" aria-live="polite"></span>
+                  </div>
+                </div>
               </div>
             </section>
           </form>
