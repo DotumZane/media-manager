@@ -1,16 +1,16 @@
 # Media Manager
 
-Media Manager is a self-hosted web interface for configuring and overseeing the existing MediaValidator workflow.
+Media Manager checks every finished download before it reaches your library. It scans files with ClamAV, confirms videos with ffprobe, blocks risky files, and hands clean media to Radarr or Sonarr. It is available in Unraid Community Apps.
 
 ## Current status
 
-The repository includes the MediaValidator source, a guided setup page, an Unraid Community Apps template, and a GitHub Actions workflow that publishes the container image to GitHub Container Registry. The Community Apps catalog listing still needs to be submitted by the maintainer at https://ca.unraid.net/submit/new.
+The repository includes the MediaValidator source, a guided setup page, an Unraid Community Apps template, and a GitHub Actions workflow that publishes the container image to GitHub Container Registry. Media Manager is listed in Unraid Community Apps.
 
 The validator watches the Movies and TV folders under the completed-downloads path, scans files with ClamAV, checks video streams with ffprobe, rejects risky extras, stages approved media in quarantine, and requests imports from Radarr or Sonarr. The setup page configures folders, ClamAV, scan timing, Radarr, and Sonarr without changing the existing validation rules. VPN Guard checks a selected container's public IP against Media Manager's public IP and can stop selected containers after repeated failures. The Activity section shows processed-media history and a searchable runtime event log.
 
 ## Install on Unraid
 
-After the Community Apps submission is accepted, search for Media Manager in the Unraid Apps tab and install it.
+In Unraid, open the Apps tab, search for Media Manager, and click Install.
 
 The template maps host port 18473 to the container's WebUI on port 8080. It also creates a persistent appdata mapping at /mnt/user/appdata/media-manager to /state. Keep that mapping in place during updates so the settings, processed-media history, and latest 5,000 runtime log events remain available. When replacing an existing MediaValidator container, point /state at the same host folder the old container used.
 
