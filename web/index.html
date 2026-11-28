@@ -241,15 +241,30 @@
                 </div>
 
                 <div class="vpn-docker-warning" id="vpn-docker-warning" hidden>
-                  <strong>Connect Media Manager to Unraid apps</strong>
-                  <p>Unraid uses Docker to run apps like qBittorrent. VPN Guard needs this connection to find your apps and stop the ones you choose if the VPN fails.</p>
-                  <ol>
-                    <li>In Unraid, open <strong>Docker</strong> and choose <strong>Edit</strong> for Media Manager.</li>
-                    <li>Turn on <strong>Advanced View</strong>, then set the Docker socket host path to <code>/var/run/docker.sock</code>. The container path should be the same. Use Read/Write access.</li>
-                    <li>Click <strong>Apply</strong>, return here, then refresh the container list.</li>
+                  <strong>Connect Media Manager to Docker</strong>
+                  <p>VPN Guard needs access to Unraid's Docker service so it can see your apps and stop or start them. Media scanning and imports work without it, so skip this if you don't use VPN Guard.</p>
+                  <ol class="vpn-setup-steps">
+                    <li>In Unraid, open the <strong>Docker</strong> tab, click the Media Manager icon, and choose <strong>Edit</strong>.</li>
+                    <li>At the top right of the edit page, switch <strong>Basic View</strong> to <strong>Advanced View</strong>.</li>
+                    <li>Find <strong>Docker socket (VPN Guard, optional)</strong> and enter <code>/var/run/docker.sock</code>.
+                      <details class="vpn-setup-more">
+                        <summary>I don't see that field</summary>
+                        <p>Installs made before version 1.0 don't have it. Scroll to the bottom of the edit page, click <strong>Add another Path, Port, Variable, Label or Device</strong>, and fill it in:</p>
+                        <dl>
+                          <dt>Config Type</dt><dd>Path</dd>
+                          <dt>Name</dt><dd>Docker socket</dd>
+                          <dt>Container Path</dt><dd><code>/var/run/docker.sock</code></dd>
+                          <dt>Host Path</dt><dd><code>/var/run/docker.sock</code></dd>
+                          <dt>Access Mode</dt><dd>Read/Write</dd>
+                        </dl>
+                        <p>Click <strong>Add</strong>.</p>
+                      </details>
+                    </li>
+                    <li>Click <strong>Apply</strong>. Unraid restarts Media Manager.</li>
+                    <li>Sign in again, come back to this page, and click <strong>Refresh container list</strong>.</li>
                   </ol>
-                  <span id="vpn-docker-warning-copy">Docker is not connected. Set its host path to /var/run/docker.sock in the Unraid container settings.</span>
-                  <p class="vpn-warning-security">This connection gives Media Manager broad control of Unraid apps. VPN Guard is off until you enable it.</p>
+                  <p class="vpn-docker-status"><span>Status</span> <span id="vpn-docker-warning-copy">Not connected.</span></p>
+                  <p class="vpn-warning-security">Docker access is powerful: anyone who controls Media Manager could control every app on this server. Use a strong password and keep Media Manager on your home network.</p>
                 </div>
 
                 <label class="toggle-field">
@@ -278,9 +293,21 @@
                   </label>
                   <div class="field">
                     <span>Containers to stop</span>
-                    <small>Select the apps that should stop if the VPN check fails.</small>
+                    <small>Select the apps that should stop if the VPN check fails. With auto-restart on, leave the container you check running.</small>
                     <div class="vpn-container-list" id="vpn-shutdown-list"><span class="vpn-list-empty">Loading containers…</span></div>
                   </div>
+                </div>
+
+                <div class="vpn-restart-panel">
+                  <label class="toggle-field">
+                    <input name="vpn_auto_restart" type="checkbox" />
+                    <span class="toggle-track" aria-hidden="true"></span>
+                    <span><strong>Restart apps when the VPN is stable again</strong><small>After a stop, keep checking. Once the check passes every time for the set time, start the apps VPN Guard stopped. Any failed check restarts the countdown.</small></span>
+                  </label>
+                  <label class="field vpn-restart-minutes">
+                    <span>Stable for</span>
+                    <div class="input-suffix"><input name="vpn_restart_after_minutes" type="number" min="1" max="1440" required /><span>minutes</span></div>
+                  </label>
                 </div>
 
                 <div class="vpn-actions">
@@ -294,7 +321,7 @@
 
                 <p class="vpn-check-note">When VPN Guard is enabled, Check now counts as a live check and can trigger the shutdown rule.</p>
 
-                <div class="vpn-security-note"><strong>After a stop</strong><span>Re-arming allows checks to continue. It does not restart stopped containers.</span></div>
+                <div class="vpn-security-note"><strong>After a stop</strong><span>With auto-restart on, VPN Guard starts the stopped apps itself once the VPN is stable. Otherwise, start them yourself and click Re-arm after a stop so checks continue. Re-arming never starts apps.</span></div>
               </div>
             </section>
           </form>

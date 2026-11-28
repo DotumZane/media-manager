@@ -16,6 +16,12 @@
   <Category>MediaApp:Other Security:</Category>
   <Requires>ClamAV, Radarr, and Sonarr must be running separately. Mount the same media files in Media Manager and ClamAV. VPN Guard is optional and needs the Docker socket mount.</Requires>
   <Changes>
+### 1.1.0 (2026-11-27)
+- VPN Guard can restart the apps it stopped once the VPN has been stable for a set number of minutes.
+- Clearer steps for connecting VPN Guard to Docker, including installs that don't have the Docker socket field.
+- Fixed Test ClamAV reporting a working ClamAV server as unexpected.
+- Fixed the missing Media Manager logo on the setup and sign-in pages.
+
 ### 1.0.0 (2026-11-27)
 - First Community Apps release.
 - ClamAV outages, errors and timeouts now retry the download instead of rejecting it. The ClamAV scan timeout is configurable (default 900 seconds).

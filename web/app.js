@@ -17,7 +17,7 @@ const settingNames = [
   "clamav_scan_root", "clamav_timeout", "radarr_url", "radarr_api_key", "radarr_import_root",
   "sonarr_url", "sonarr_api_key", "sonarr_import_root", "scan_interval",
   "settle_seconds", "import_retry_seconds", "vpn_check_container",
-  "vpn_check_interval", "vpn_failure_threshold",
+  "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
 ];
 
 const pages = {
@@ -59,6 +59,7 @@ function formSettings() {
   const values = {};
   for (const name of settingNames) values[name] = form.elements[name].value.trim();
   values.vpn_enabled = form.elements.vpn_enabled.checked;
+  values.vpn_auto_restart = form.elements.vpn_auto_restart.checked;
   values.vpn_shutdown_containers = Array.from(
     document.querySelectorAll("[data-vpn-shutdown-container]:checked"),
     (input) => input.value,
@@ -266,11 +267,12 @@ function vpnLabel(state) {
     waiting: "Waiting",
     unavailable: "Unavailable",
     tripped: "Stopped apps",
+    restarting: "Restart pending",
   })[state] || "Unknown";
 }
 
 function renderVpnStatus(status = {}) {
-  const state = status.tripped ? "tripped" : (status.state || "disabled");
+  const state = status.tripped ? (status.restart_at ? "restarting" : "tripped") : (status.state || "disabled");
   const pill = document.querySelector("#vpn-state-pill");
   pill.textContent = vpnLabel(state);
   pill.className = "vpn-state-pill " + state;
@@ -285,7 +287,7 @@ function renderVpnStatus(status = {}) {
   if (state === "protected") indicator.classList.add("vpn-protected");
   else if (state === "warning" || state === "unavailable") indicator.classList.add("vpn-warning");
   else if (state === "tripped") indicator.classList.add("vpn-tripped");
-  else if (state === "waiting" || state === "checking") indicator.classList.add("vpn-waiting");
+  else if (state === "waiting" || state === "checking" || state === "restarting") indicator.classList.add("vpn-waiting");
   indicator.setAttribute("aria-label", "VPN Guard " + vpnLabel(state).toLowerCase());
 }
 
@@ -526,6 +528,7 @@ function fillSettings(settings) {
     if (settings[name] !== undefined) form.elements[name].value = settings[name];
   }
   form.elements.vpn_enabled.checked = Boolean(settings.vpn_enabled);
+  form.elements.vpn_auto_restart.checked = Boolean(settings.vpn_auto_restart);
   vpnConfigCheckContainer = settings.vpn_check_container || "";
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
   setKeyState("Radarr", settings.radarr_api_key_set);

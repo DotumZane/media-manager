@@ -28,6 +28,8 @@ Set a unique WEB_PASSWORD in the template. Open http://<Unraid-IP>:18473 and sig
 
 VPN Guard is optional. Unraid uses Docker to run apps such as qBittorrent in containers. VPN Guard needs the Docker socket to list containers and stop the ones you select. The template leaves it off by default: edit the container, turn on Advanced View, and set the Docker socket path to `/var/run/docker.sock`. The UI lets you choose one container to check and which containers to stop after consecutive failures. It checks every 5 seconds by default and requires three failures before stopping anything. A triggered guard stays tripped until you re-arm it; re-arming does not restart stopped containers.
 
+To have apps come back on their own, turn on **Restart apps when the VPN is stable again** and choose how long the VPN must stay up (10 minutes by default). After a stop, VPN Guard keeps checking; once every check has passed for that long, it starts the containers it stopped and resumes normal protection. Any failed check restarts the countdown. It only starts containers that VPN Guard itself stopped. Auto-restart needs the container you check to keep running so it can confirm the VPN is back, so it cannot also be in the list of containers to stop. This fits setups where a VPN container (for example gluetun) is checked and the apps that route through it are stopped.
+
 Docker socket access is powerful: anyone who can control it can gain root-level control of the Unraid host. Keep Media Manager on a trusted network, use a strong password, and only add the socket mapping if you use VPN Guard. The Docker socket is not needed for Media Manager's media scanning and import features.
 
 ## Container image

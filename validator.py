@@ -61,6 +61,8 @@ def default_settings():
         "vpn_shutdown_containers": [],
         "vpn_check_interval": "5",
         "vpn_failure_threshold": "3",
+        "vpn_auto_restart": False,
+        "vpn_restart_after_minutes": "10",
     }
 
 
@@ -81,6 +83,8 @@ def normalize_settings(raw):
 
     if not isinstance(settings["vpn_enabled"], bool):
         raise ValueError("VPN Guard enabled must be true or false.")
+    if not isinstance(settings["vpn_auto_restart"], bool):
+        raise ValueError("Auto-restart must be true or false.")
     for field in ("vpn_check_container",):
         value = settings[field]
         if not isinstance(value, str):
@@ -121,6 +125,7 @@ def normalize_settings(raw):
         ("import_retry_seconds", 1, 86400),
         ("vpn_check_interval", 5, 120),
         ("vpn_failure_threshold", 1, 10),
+        ("vpn_restart_after_minutes", 1, 1440),
     ):
         try:
             settings[field] = int(settings[field])
@@ -144,6 +149,11 @@ def normalize_settings(raw):
             raise ValueError("Choose the container whose VPN connection should be checked.")
         if not settings["vpn_shutdown_containers"]:
             raise ValueError("Choose at least one container to stop if the VPN check fails.")
+        if settings["vpn_auto_restart"] and settings["vpn_check_container"] in settings["vpn_shutdown_containers"]:
+            raise ValueError(
+                f"Auto-restart needs {settings['vpn_check_container']} to keep running so it can confirm the VPN is back. "
+                "Remove it from Containers to stop, or turn off auto-restart."
+            )
     return settings
 
 
@@ -264,10 +274,10 @@ DOCKER_SOCKET_PATH = os.getenv("DOCKER_SOCKET", "/var/run/docker.sock")
 
 def docker_connection_message(exc):
     if isinstance(exc, FileNotFoundError):
-        return "Docker is not connected. In Unraid, edit Media Manager and set the Docker socket host path to /var/run/docker.sock."
+        return "Not connected: there is no Docker socket at /var/run/docker.sock inside the Media Manager container."
     if isinstance(exc, PermissionError):
-        return "Media Manager cannot access Docker. Check that the Docker socket path is /var/run/docker.sock and has Read/Write access."
-    return "Media Manager could not reach Unraid's Docker service. Check the Docker socket path in the container settings."
+        return "Found the Docker socket but cannot use it. Set its Access Mode to Read/Write."
+    return "Could not talk to Unraid's Docker service through /var/run/docker.sock. Check that Docker is running and the socket path is correct."
 
 
 VPN_STATUS_LOCK = threading.RLock()
@@ -283,6 +293,8 @@ VPN_STATUS = {
     "tripped": False,
     "last_message": "VPN Guard is turned off.",
     "stopped_containers": [],
+    "recovery_started": 0,
+    "restart_at": "",
 }
 
 
@@ -298,7 +310,7 @@ class UnixSocketHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def docker_request(method, path, payload=None, timeout=5):
+def docker_request(method, path, payload=None, timeout=5, ok_statuses=()):
     connection = UnixSocketHTTPConnection(DOCKER_SOCKET_PATH, timeout=timeout)
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"} if body is not None else {}
@@ -306,7 +318,7 @@ def docker_request(method, path, payload=None, timeout=5):
         connection.request(method, "/v1.41" + path, body=body, headers=headers)
         response = connection.getresponse()
         response_body = response.read(1024 * 1024)
-        if not 200 <= response.status < 300:
+        if not (200 <= response.status < 300 or response.status in ok_statuses):
             detail = response_body.decode("utf-8", "replace")[:300]
             raise RuntimeError(f"Docker returned HTTP {response.status}: {detail}")
         return response_body
@@ -418,6 +430,12 @@ def stop_container(container_id, grace_seconds=10):
     docker_request("POST", f"/containers/{encoded_id}/stop?t={int(grace_seconds)}", timeout=8)
 
 
+def start_container(container_id):
+    encoded_id = quote(container_id, safe="")
+    # 304 means the container is already running.
+    docker_request("POST", f"/containers/{encoded_id}/start", timeout=15, ok_statuses=(304,))
+
+
 def record_vpn_failure(settings, containers, timestamp, failure, check_address="", container_address="", trigger=True):
     if not trigger:
         return set_vpn_status(
@@ -454,9 +472,15 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         message += " Stopped: " + ", ".join(stopped) + "."
     if stop_errors:
         message += " Stop errors: " + "; ".join(stop_errors)
+    if settings["vpn_auto_restart"] and stopped:
+        message += (
+            f" They will start again after the VPN check passes for "
+            f"{settings['vpn_restart_after_minutes']} minute(s) in a row."
+        )
     set_vpn_status(
         state="tripped", enabled=settings["vpn_enabled"], tripped=True,
         stopped_containers=stopped, last_message=message,
+        recovery_started=0, restart_at="",
     )
     log("ERROR " + message)
     return read_vpn_status()
@@ -556,6 +580,102 @@ def run_vpn_check(trigger=True):
             return read_vpn_status()
 
 
+def run_vpn_recovery_check():
+    """While tripped with auto-restart on, restart the stopped containers once
+    the VPN check has passed continuously for the configured time."""
+    with VPN_CHECK_LOCK:
+        with CONFIG_LOCK:
+            settings = dict(CONFIG)
+        status = read_vpn_status()
+        if not status.get("tripped") or not settings["vpn_auto_restart"]:
+            return status
+        stopped_names = list(status.get("stopped_containers") or [])
+        if not stopped_names:
+            return status
+
+        now = time.time()
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        check_name = settings["vpn_check_container"]
+        check_address = ""
+        container_address = ""
+        reason = ""
+        containers = []
+        try:
+            containers = docker_container_records()
+            monitor = next((item for item in containers if item["name"] == check_name), None)
+            if not monitor:
+                reason = f"{check_name} was not found"
+            elif not monitor["running"]:
+                reason = f"{check_name} is not running, so the VPN cannot be confirmed"
+            else:
+                try:
+                    check_address = public_ip()
+                    container_address = container_public_ip(monitor["id"])
+                except Exception:
+                    reason = "the VPN check could not complete"
+                if not reason and check_address == container_address:
+                    reason = f"{check_name} is using the same public IP as Media Manager"
+        except Exception as exc:
+            reason = docker_connection_message(exc)
+
+        names = ", ".join(stopped_names)
+        if reason:
+            if status.get("recovery_started"):
+                log(f"VPN GUARD: Auto-restart countdown reset: {reason}.")
+            return set_vpn_status(
+                last_check=timestamp, check_ok=False if check_address or container_address else None,
+                check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
+                recovery_started=0, restart_at="",
+                last_message=f"Stopped: {names}. Waiting for a stable VPN before restarting them: {reason}.",
+            )
+
+        started_at = status.get("recovery_started") or now
+        wait_seconds = settings["vpn_restart_after_minutes"] * 60
+        if not status.get("recovery_started"):
+            log(
+                f"VPN GUARD: VPN check passed. Restarting {names} if it stays up for "
+                f"{settings['vpn_restart_after_minutes']} minute(s)."
+            )
+        if now - started_at < wait_seconds:
+            restart_at = datetime.fromtimestamp(started_at + wait_seconds).astimezone().isoformat(timespec="seconds")
+            remaining = max(1, int((started_at + wait_seconds - now + 59) // 60))
+            return set_vpn_status(
+                last_check=timestamp, check_ok=True,
+                check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
+                recovery_started=started_at, restart_at=restart_at,
+                last_message=(
+                    f"VPN is back. Restarting {names} in about {remaining} minute(s) "
+                    "if every check keeps passing."
+                ),
+            )
+
+        by_name = {item["name"]: item for item in containers}
+        started, errors = [], []
+        for name in stopped_names:
+            item = by_name.get(name)
+            if not item:
+                errors.append(f"{name}: not found")
+                continue
+            try:
+                start_container(item["id"])
+                started.append(name)
+            except Exception as exc:
+                errors.append(f"{name}: {str(exc)[:160]}")
+        message = f"VPN stable for {settings['vpn_restart_after_minutes']} minute(s)."
+        if started:
+            message += " Started: " + ", ".join(started) + "."
+        if errors:
+            message += " Could not start: " + "; ".join(errors) + "."
+        log(("ERROR VPN GUARD: " if errors else "VPN GUARD: ") + message)
+        return set_vpn_status(
+            state="protected", enabled=settings["vpn_enabled"], tripped=False,
+            last_check=timestamp, check_ok=True,
+            check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
+            consecutive_failures=0, stopped_containers=[],
+            recovery_started=0, restart_at="", last_message=message,
+        )
+
+
 def vpn_guard_worker():
     while True:
         with CONFIG_LOCK:
@@ -563,6 +683,8 @@ def vpn_guard_worker():
             interval = CONFIG["vpn_check_interval"]
         if enabled and not read_vpn_status().get("tripped"):
             run_vpn_check(trigger=True)
+        elif enabled:
+            run_vpn_recovery_check()
         elif not enabled:
             set_vpn_status(state="disabled", enabled=False, last_message="VPN Guard is turned off.")
         time.sleep(interval if enabled else 2)
@@ -975,7 +1097,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                     set_vpn_status(
                         state="disabled", enabled=False,
                         tripped=False, consecutive_failures=0,
-                        stopped_containers=[],
+                        stopped_containers=[], recovery_started=0, restart_at="",
                         last_message="VPN Guard is turned off.",
                     )
                 if settings["vpn_enabled"] != was_vpn_enabled:
@@ -993,6 +1115,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                     state="waiting" if CONFIG["vpn_enabled"] else "disabled",
                     enabled=CONFIG["vpn_enabled"], tripped=False,
                     consecutive_failures=0, stopped_containers=[],
+                    recovery_started=0, restart_at="",
                     last_message="VPN Guard re-armed. It will not restart stopped containers.",
                 )
                 log("VPN GUARD: Manually re-armed. Stopped containers were not restarted.")
