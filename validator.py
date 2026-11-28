@@ -652,11 +652,20 @@ def test_clamav_connection(candidate):
             (candidate["clamav_host"], candidate["clamav_port"]),
             timeout=4,
         ) as sock:
-            sock.sendall(b"PING\0")
-            response = sock.recv(64).split(b"\0", 1)[0].decode("utf-8", "replace")
+            # clamd's null-terminated commands need the "z" prefix, matching
+            # the zSCAN command used for real scans.
+            sock.sendall(b"zPING\0")
+            response = b""
+            while b"\0" not in response and len(response) < 256:
+                data = sock.recv(64)
+                if not data:
+                    break
+                response += data
+        response = response.split(b"\0", 1)[0].decode("utf-8", "replace").strip()
         if response == "PONG":
             return {"ok": True, "message": "ClamAV is responding."}
-        return {"ok": False, "message": "ClamAV replied unexpectedly. Check the configured endpoint."}
+        detail = f" It said: {response[:80]}" if response else ""
+        return {"ok": False, "message": f"ClamAV replied unexpectedly. Check the host and port.{detail}"}
     except (OSError, TimeoutError):
         return {"ok": False, "message": "Could not reach ClamAV. Check the host, port, and network."}
 
