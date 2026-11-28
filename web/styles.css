@@ -273,6 +273,9 @@ button { cursor: pointer; }
 .status-pill.working { background: #ecf1f8; color: #54729c; }
 .status-pill.waiting { background: #f2f3ed; color: #777956; }
 .activity-detail { color: #66736b; font-size: 9px; }
+.activity-error, .activity-hint { display: block; margin-top: 4px; font-size: 10px; line-height: 1.45; }
+.activity-error { color: #b5564d; }
+.activity-hint { color: #8a6a3d; }
 .activity-time { color: #66736b; font-family: "DM Mono", monospace; font-size: 10px; text-align: right; white-space: nowrap; }
 .event-row { grid-template-columns: 9px minmax(0,1fr) 165px; min-height: 43px; }
 .event-marker { width: 7px; height: 7px; border-radius: 50%; background: #9ba69f; }

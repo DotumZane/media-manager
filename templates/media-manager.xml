@@ -22,6 +22,12 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.3.0 (2026-11-28)
+- Media Manager no longer runs as root. It starts as root only to hand old root-owned files to the app user, then switches permanently to PUID:PGID (99:100 by default, like other Unraid apps). Fixes Radarr and Sonarr failing to move imported files with "Permission denied".
+- Activity shows why an import is stuck (for example "Sonarr: could not connect (no route to host)") and hints when Radarr or Sonarr accepted an import but hasn't finished it.
+- Failed imports log one summary line per app instead of one line per download every round, so the event log keeps its history.
+- When Radarr or Sonarr doesn't answer, the rest of that round is skipped instead of waiting on every download.
+
 ### 1.2.1 (2026-11-27)
 - New step-by-step install and setup guide, linked from the app's sidebar (Setup guide).
 - Clearer install requirements and Media Data Root help in the template.
@@ -56,5 +62,7 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Config Name="Appdata" Target="/state" Default="/mnt/user/appdata/media-manager" Mode="rw" Description="Persistent settings and validator history. Keep this mapping during updates." Type="Path" Display="always" Required="true" Mask="false"/>
   <Config Name="Docker socket (VPN Guard, optional)" Target="/var/run/docker.sock" Default="" Mode="rw" Description="Leave blank unless you use VPN Guard. Set to /var/run/docker.sock to let VPN Guard list containers and stop the ones you select. This gives Media Manager root-level control of the host." Type="Path" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Media Data Root" Target="/data" Default="/mnt/user/data" Mode="rw" Description="Your data share, for example /mnt/user/data. It must contain Downloads/Complete/Movies and Downloads/Complete/TV; Quarantine is created next to Downloads. Keep both on this one share so hardlinks work." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="PUID" Target="PUID" Default="99" Description="User ID Media Manager runs as. 99 (nobody) matches most Unraid apps, so Radarr and Sonarr can move the files it stages." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Description="Group ID Media Manager runs as. 100 (users) matches most Unraid apps." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
   <Config Name="Web UI Password" Target="WEB_PASSWORD" Default="" Description="Required password for the setup page. Username is admin." Type="Variable" Display="always" Required="true" Mask="true"/>
 </Container>

@@ -196,6 +196,76 @@ def apply_settings(settings):
         IMPORT_RETRY_SECONDS = CONFIG["import_retry_seconds"]
 
 
+def chown_root_owned(root, uid, gid):
+    """Give entries still owned by root (from older versions) to uid:gid.
+
+    Files owned by anyone else are left alone; quarantined videos are
+    hardlinks to the original downloads and keep their owner.
+    """
+    root = Path(root)
+    if not root.exists():
+        return 0
+    changed = 0
+    paths = [root]
+    for current, dirs, files in os.walk(root):
+        paths.extend(Path(current) / name for name in dirs + files)
+    for path in paths:
+        try:
+            info = path.lstat()
+            if info.st_uid == 0 and not path.is_symlink():
+                os.chown(path, uid, gid)
+                changed += 1
+        except OSError:
+            pass
+    return changed
+
+
+def drop_privileges():
+    """Start-up only: tidy ownership, then switch from root to PUID:PGID for good."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return  # already running as a normal user
+    try:
+        puid = int(os.getenv("PUID", "99"))
+        pgid = int(os.getenv("PGID", "100"))
+        umask = int(os.getenv("UMASK", "002"), 8)
+    except ValueError:
+        raise RuntimeError("PUID and PGID must be numbers and UMASK an octal value such as 002.")
+    if puid == 0:
+        print("[startup] PUID=0: running as root because it was requested.", flush=True)
+        return
+
+    STATE.mkdir(parents=True, exist_ok=True)
+    fixed = chown_root_owned(STATE, puid, pgid)
+    quarantine = os.getenv("QUARANTINE", "/data/Quarantine")
+    try:
+        saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if isinstance(saved, dict) and isinstance(saved.get("quarantine_path"), str):
+            quarantine = saved["quarantine_path"] or quarantine
+    except (OSError, ValueError):
+        pass
+    fixed += chown_root_owned(quarantine, puid, pgid)
+
+    groups = [pgid]
+    socket_path = os.getenv("DOCKER_SOCKET", "/var/run/docker.sock")
+    try:
+        socket_gid = os.stat(socket_path).st_gid
+        if socket_gid not in groups:
+            groups.append(socket_gid)
+    except OSError:
+        pass  # no Docker socket mapped; VPN Guard is optional
+
+    os.setgroups(groups)
+    os.setgid(pgid)
+    os.setuid(puid)
+    os.umask(umask)
+    print(
+        f"[startup] Running as {puid}:{pgid} (groups {', '.join(map(str, groups))}, umask {umask:03o}); "
+        f"gave {fixed} root-owned item(s) to {puid}:{pgid}.",
+        flush=True,
+    )
+
+
+drop_privileges()
 STATE.mkdir(parents=True, exist_ok=True)
 apply_settings(load_settings())
 
@@ -254,6 +324,9 @@ db.execute("""
 CREATE INDEX IF NOT EXISTS activity_events_timestamp
 ON activity_events(timestamp)
 """)
+
+if "last_error" not in {row[1] for row in db.execute("PRAGMA table_info(imports)")}:
+    db.execute("ALTER TABLE imports ADD COLUMN last_error TEXT")
 
 db.commit()
 
@@ -418,6 +491,7 @@ def host_public_ip():
             "Entrypoint": ["python3", "-c", code],
             "Cmd": [],
             "Labels": {"net.mediamanager.helper": "ipcheck"},
+            "User": f"{os.getuid()}:{os.getgid()}",
             "HostConfig": {"NetworkMode": "host"},
         },
         timeout=10,
@@ -1261,7 +1335,7 @@ def log(msg):
         level = "error"
     elif upper.startswith("SCAN RETRY"):
         level = "working"
-    elif upper.startswith(("APPROVED", "IMPORT COMPLETE", "VPN GUARD: CONNECTION VERIFIED", "VPN GUARD: CONNECTION CHECK RECOVERED")):
+    elif upper.startswith(("APPROVED", "IMPORT COMPLETE", "IMPORT RESUMED", "VPN GUARD: CONNECTION VERIFIED", "VPN GUARD: CONNECTION CHECK RECOVERED")):
         level = "success"
     elif upper.startswith(("CHECKING", "VPN GUARD: CHECK FAILED")):
         level = "working"
@@ -1409,7 +1483,7 @@ def get_media_history(limit, offset, search):
         ).fetchone()[0]
         rows = db.execute(
             """
-            SELECT j.job, j.result, j.timestamp, i.state, i.attempts
+            SELECT j.job, j.result, j.timestamp, i.state, i.attempts, i.last_error
             FROM jobs AS j
             LEFT JOIN imports AS i ON i.signature = j.signature
             WHERE (? = '' OR j.job LIKE ? COLLATE NOCASE OR j.result LIKE ? COLLATE NOCASE)
@@ -1437,6 +1511,7 @@ def get_media_history(limit, offset, search):
             "timestamp": row[2],
             "import_state": row[3],
             "attempts": row[4] or 0,
+            "import_error": row[5] or "",
         }
         for row in rows
     ]
@@ -1800,6 +1875,65 @@ def trigger_arr_import(
     log(message)
 
 
+IMPORT_LOG_REPEAT_SECONDS = 60 * 60
+IMPORT_PROBLEMS = {}
+
+
+def import_app(category):
+    return "Radarr" if category == "Movies" else "Sonarr"
+
+
+def import_error_text(exc):
+    """A short, readable reason for a failed import request."""
+    if isinstance(exc, HTTPError):
+        if exc.code in (401, 403):
+            return "the API key was rejected"
+        return f"it answered with HTTP {exc.code}"
+    if isinstance(exc, URLError):
+        reason = exc.reason
+        if isinstance(reason, (socket.timeout, TimeoutError)):
+            return "no answer within 20 seconds"
+        text = getattr(reason, "strerror", None) or str(reason)
+        return f"could not connect ({str(text).lower()})"
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "no answer within 20 seconds"
+    return (str(exc) or exc.__class__.__name__)[:200]
+
+
+def app_not_answering(exc):
+    """True when retrying the same app again this round would only wait again."""
+    if isinstance(exc, HTTPError):
+        return exc.code in (401, 403) or exc.code >= 500
+    return isinstance(exc, (URLError, socket.timeout, TimeoutError, ConnectionError, RuntimeError))
+
+
+def retry_interval_text():
+    if IMPORT_RETRY_SECONDS % 60 == 0:
+        minutes = IMPORT_RETRY_SECONDS // 60
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    return f"{IMPORT_RETRY_SECONDS} seconds"
+
+
+def log_import_round(failures, accepted, now):
+    """One line per app when imports start failing, change reason, or every hour."""
+    for app, problem in failures.items():
+        previous = IMPORT_PROBLEMS.get(app)
+        if (
+            not previous
+            or previous["reason"] != problem["reason"]
+            or now - previous["logged"] >= IMPORT_LOG_REPEAT_SECONDS
+        ):
+            count = problem["count"]
+            log(
+                f"IMPORT RETRY: {count} download{'s' if count != 1 else ''} waiting. "
+                f"{problem['reason']}. Trying again every {retry_interval_text()}."
+            )
+            IMPORT_PROBLEMS[app] = {"reason": problem["reason"], "logged": now}
+    for app in accepted - set(failures):
+        if IMPORT_PROBLEMS.pop(app, None):
+            log(f"IMPORT RESUMED: {app} is accepting imports again.")
+
+
 def process_pending_imports():
 
     with DB_LOCK:
@@ -1819,6 +1953,8 @@ def process_pending_imports():
         ).fetchall()
 
     now = time.time()
+    failures = {}
+    accepted = set()
 
     for (
         signature,
@@ -1899,58 +2035,54 @@ def process_pending_imports():
 
             continue
 
-        if (
-            now - last_attempt
-            < IMPORT_RETRY_SECONDS
-        ):
+        if now - last_attempt < IMPORT_RETRY_SECONDS:
+            continue
+
+        app = import_app(category)
+        problem = failures.get(app)
+        if problem and problem["skip"]:
+            # The app is not answering; don't wait on it again this round.
+            problem["count"] += 1
+            with DB_LOCK:
+                db.execute(
+                    "UPDATE imports SET state='RETRY', last_attempt=?, last_error=? WHERE signature=?",
+                    (now, problem["reason"], signature),
+                )
+                db.commit()
             continue
 
         try:
-
-            trigger_arr_import(
-                category,
-                destination
-            )
-
+            trigger_arr_import(category, destination)
+            accepted.add(app)
             with DB_LOCK:
                 db.execute(
                     """
                     UPDATE imports
-                    SET
-                        state='QUEUED',
-                        attempts=attempts+1,
-                        last_attempt=?
+                    SET state='QUEUED', attempts=attempts+1, last_attempt=?, last_error=NULL
                     WHERE signature=?
                     """,
-                    (
-                        now,
-                        signature
-                    )
+                    (now, signature),
                 )
                 db.commit()
 
         except Exception as exc:
-
+            reason = f"{app}: {import_error_text(exc)}"
             with DB_LOCK:
                 db.execute(
                     """
                     UPDATE imports
-                    SET
-                        state='RETRY',
-                        attempts=attempts+1,
-                        last_attempt=?
+                    SET state='RETRY', attempts=attempts+1, last_attempt=?, last_error=?
                     WHERE signature=?
                     """,
-                    (
-                        now,
-                        signature
-                    )
+                    (now, reason, signature),
                 )
                 db.commit()
+            problem = failures.setdefault(app, {"reason": reason, "count": 0, "skip": False})
+            problem["count"] += 1
+            if app_not_answering(exc):
+                problem["skip"] = True
 
-            log(
-                f"IMPORT RETRY {job}: {exc}"
-            )
+    log_import_round(failures, accepted, now)
 
 
 def process_job(category, entry):

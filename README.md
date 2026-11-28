@@ -103,9 +103,12 @@ ClamAV has to be mapped to the **Complete** folder itself, not the whole share. 
    | **Media Data Root** | The share from [Folder layout](#folder-layout), for example `/mnt/user/data`. It appears as `/data` inside Media Manager. |
    | **Web UI Password** | A strong password. The username is always `admin`. |
    | **Docker socket** *(Advanced View)* | Leave blank unless you use [VPN Guard](#vpn-guard-optional). |
+   | **PUID / PGID** *(Advanced View)* | `99` / `100`. Leave these unless your other apps run as a different user. |
 
 3. Click **Apply**.
 4. Open `http://<your-unraid-ip>:18473` and sign in as `admin` with your password.
+
+**User:** Media Manager runs as user `99` and group `100` (`nobody:users`), like most Unraid apps, so Radarr and Sonarr can move the files it stages. It starts as root only for a moment, to hand any root-owned files from older versions to that user and to join the Docker socket's group if one is mapped, and then switches for good. If your downloads and Radarr/Sonarr use a different user, set **PUID** and **PGID** to match.
 
 **Network:** the template uses Unraid's default `bridge` network, which works for most people. If your other apps use a custom network that gives each container its own IP address, you can put Media Manager on it too. Then open it at `http://<its-ip>:8080`.
 
@@ -231,7 +234,9 @@ To find your home IP, VPN Guard runs a helper container for about a second every
 | `ClamAV error … lstat() failed` or `No such file` | ClamAV can't see the file. Map the `Complete` folder itself to `/scan` in ClamAV. |
 | Rejected: `Risky extra file(s)` | The download contains a program, script or archive. This is on purpose: Media Manager never unpacks archives. |
 | Rejected: `Hardlink failure … cross-device link` | Downloads and quarantine are on different shares or disks. Put both on one share. |
-| Stuck on **Waiting to import** | Check the Event log for `IMPORT RETRY`. Usually the Radarr/Sonarr **Import folder** path doesn't match how they see `Quarantine/Pending`. |
+| **Import retry** with a reason such as `could not connect (no route to host)` or `no answer within 20 seconds` | Media Manager can't reach Radarr/Sonarr. Check the app is running and that the URL uses its current IP (give it a fixed IP in Unraid so it can't change). Click **Test Sonarr**/**Test Radarr**. |
+| **Import retry**: `the API key was rejected` | Copy the API key again from Radarr/Sonarr (**Settings → General**). |
+| **Import queued** for a long time | Radarr/Sonarr accepted the request but couldn't finish. Check their log. `Permission denied` means they can't move files out of `Quarantine/Pending`: make sure Media Manager's **PUID/PGID** match theirs (version 1.3.0 or later). Wrong paths mean the **Import folder** doesn't match how they see `Quarantine/Pending`. |
 | Imports happen before scanning | Turn off **Completed Download Handling** in Radarr and Sonarr ([how](#turn-off-importing-in-radarr-and-sonarr)). |
 | VPN Guard shows **Waiting for … to start** | The checked container is stopped. Start it, or check **Media Manager (this app)** instead. |
 | VPN Guard stops apps although the VPN works | Make sure you're on 1.1.2 or later, then pick the right [container to check](#choose-what-to-check). |
@@ -244,6 +249,7 @@ Still stuck? [Open an issue](https://github.com/DotumZane/media-manager/issues) 
 
 | Setting | Default | Range |
 |---|---|---|
+| PUID / PGID (template) | 99 / 100 | any user/group ID |
 | Check every (scan interval) | 60 s | 1–3600 |
 | Wait for files to settle | 120 s | 0–86400 |
 | Retry imports every | 300 s | 1–86400 |
@@ -253,7 +259,7 @@ Still stuck? [Open an issue](https://github.com/DotumZane/media-manager/issues) 
 | VPN failures before stopping | 3 | 1–10 |
 | VPN stable for (auto-restart) | 10 min | 1–1440 |
 
-Settings are stored in `/state/config.json` and history in `/state/validator.db`, inside your appdata folder. Most settings can also be pre-set with environment variables (`INPUT`, `QUARANTINE`, `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SCAN_ROOT`, `CLAMAV_TIMEOUT`, `RADARR_URL`, `RADARR_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`, `RADARR_IMPORT_ROOT`, `SONARR_IMPORT_ROOT`, `SCAN_INTERVAL`, `SETTLE_SECONDS`, `IMPORT_RETRY_SECONDS`). Anything saved on the setup page takes precedence.
+Settings are stored in `/state/config.json` and history in `/state/validator.db`, inside your appdata folder. Most settings can also be pre-set with environment variables (`INPUT`, `QUARANTINE`, `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SCAN_ROOT`, `CLAMAV_TIMEOUT`, `RADARR_URL`, `RADARR_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`, `RADARR_IMPORT_ROOT`, `SONARR_IMPORT_ROOT`, `SCAN_INTERVAL`, `SETTLE_SECONDS`, `IMPORT_RETRY_SECONDS`). Anything saved on the setup page takes precedence. `UMASK` (default `002`) controls the permissions of new files and folders.
 
 ## Updating and versions
 

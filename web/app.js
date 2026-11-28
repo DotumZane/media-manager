@@ -158,6 +158,15 @@ function renderHistory(items) {
       createTextElement("span", "activity-category", category),
       createTextElement("strong", "activity-name", parts.join("/") || item.job || "Unknown item"),
     );
+    const importApp = category === "Movies" ? "Radarr" : "Sonarr";
+    if (item.import_state === "RETRY" && item.import_error) {
+      media.append(createTextElement("small", "activity-error", item.import_error));
+    } else if (item.import_state === "QUEUED" && item.attempts >= 3) {
+      media.append(createTextElement(
+        "small", "activity-hint",
+        `${importApp} accepted the import request but hasn't moved the files yet. If this doesn't clear, check ${importApp}'s log (for example for "Permission denied").`,
+      ));
+    }
 
     const statusColumn = document.createElement("div");
     statusColumn.className = "activity-status-column";
