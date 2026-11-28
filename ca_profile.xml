@@ -1,5 +1,5 @@
 <CommunityApplications>
-  <Profile>Media Manager checks finished downloads with ClamAV and ffprobe, blocks risky files, and hands clean media to Radarr and Sonarr. It includes a guided setup page, an activity log, and optional VPN Guard for download clients. For support, use the GitHub Issues page linked from the application template.</Profile>
+  <Profile>Media Manager checks finished downloads for viruses, fake videos and risky files before Radarr or Sonarr imports them, with a simple web setup page and optional VPN Guard for your download client. For help, see the setup guide and GitHub Issues linked from the template.</Profile>
   <Icon>https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.png</Icon>
   <WebPage>https://github.com/DotumZane/media-manager</WebPage>
 </CommunityApplications>

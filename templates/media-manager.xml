@@ -8,7 +8,13 @@
   <Privileged>false</Privileged>
   <Icon>https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.png</Icon>
   <WebUI>http://[IP]:[PORT:8080]</WebUI>
-  <Overview>Checks every finished download before it reaches your library. Media Manager watches your completed Movies and TV folders, scans each file with ClamAV, confirms videos are real with ffprobe, and blocks downloads that contain risky files such as .exe, .scr or archives. Clean media is staged in a quarantine folder and handed to Radarr or Sonarr to import; rejected downloads get a report explaining why. A guided web page sets up folders, ClamAV, Radarr and Sonarr and tests each connection, and an activity log shows everything it has checked. Optional VPN Guard checks that a download client such as qBittorrent is still behind its VPN and stops the containers you choose if it is not.</Overview>
+  <Overview>Keep malware and fake files out of your media library. Media Manager checks every finished download before Radarr or Sonarr imports it: each file is virus-scanned with ClamAV, videos are confirmed real with ffprobe, and downloads that contain programs, scripts or archives are blocked.
+
+Clean media goes on to Radarr or Sonarr automatically. Anything rejected stays where it is, with a short report explaining why.
+
+Everything is set up from a simple web page with built-in connection tests, and an activity log shows every download it has checked.
+
+Optional VPN Guard watches your download client's VPN. If the VPN drops, it stops the apps you choose, and it can start them again once the VPN has been stable for a while.</Overview>
   <Support>https://github.com/DotumZane/media-manager/issues</Support>
   <Project>https://github.com/DotumZane/media-manager</Project>
   <TemplateURL>https://raw.githubusercontent.com/DotumZane/media-manager/main/templates/media-manager.xml</TemplateURL>
