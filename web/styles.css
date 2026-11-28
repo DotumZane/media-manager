@@ -90,6 +90,8 @@ button { cursor: pointer; }
 .nav-status.vpn-warning, .nav-status.vpn-tripped { background: #d06d62; box-shadow: 0 0 0 3px rgba(208,109,98,.15); }
 .nav-status.vpn-waiting { background: #d3a05e; box-shadow: 0 0 0 3px rgba(211,160,94,.14); }
 .sidebar-bottom { display: flex; align-items: flex-start; gap: 10px; margin-top: auto; padding: 15px 8px 4px; border-top: 1px solid rgba(255,255,255,.09); }
+.sidebar-guide { display: inline-block; margin-top: 6px; color: #abd3b4; font-size: 11px; font-weight: 600; text-decoration: none; }
+.sidebar-guide:hover { text-decoration: underline; }
 .sidebar-info-mark { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border-radius: 50%; background: rgba(113,172,129,.18); color: #abd3b4; font-family: Georgia, serif; font-size: 11px; font-style: italic; }
 .sidebar-bottom strong { display: block; margin: 1px 0 4px; color: #dce6de; font-size: 11px; font-weight: 650; }
 .sidebar-bottom span { display: block; color: #aab7ae; font-size: 10px; line-height: 1.5; }

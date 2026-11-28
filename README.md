@@ -1,59 +1,284 @@
 # Media Manager
 
-Media Manager checks every finished download before it reaches your library. It scans files with ClamAV, confirms videos with ffprobe, blocks risky files, and hands clean media to Radarr or Sonarr. It is available in Unraid Community Apps.
+Media Manager checks every finished download before it reaches your library. It scans each file with ClamAV, confirms videos are real with ffprobe, blocks downloads that contain risky files, and then hands clean media to Radarr or Sonarr to import. An optional **VPN Guard** stops your download apps if their VPN connection drops.
 
-## Current status
+It runs as a single Docker container on Unraid and is set up from its own web page.
 
-The repository includes the MediaValidator source, a guided setup page, an Unraid Community Apps template, and a GitHub Actions workflow that publishes the container image to GitHub Container Registry. Media Manager is listed in Unraid Community Apps.
+- [How it works](#how-it-works)
+- [Before you install](#before-you-install)
+- [Install](#install)
+- [First-time setup](#first-time-setup)
+- [VPN Guard (optional)](#vpn-guard-optional)
+- [Using it day to day](#using-it-day-to-day)
+- [Troubleshooting](#troubleshooting)
+- [Settings reference](#settings-reference)
+- [Updating and versions](#updating-and-versions)
+- [Moving from MediaValidator](#moving-from-mediavalidator)
+- [Security and privacy](#security-and-privacy)
 
-The validator watches the Movies and TV folders under the completed-downloads path, scans files with ClamAV, checks video streams with ffprobe, rejects risky extras, stages approved media in quarantine, and requests imports from Radarr or Sonarr. The setup page configures folders, ClamAV, scan timing, Radarr, and Sonarr without changing the existing validation rules. VPN Guard checks that a selected container's public IP differs from your home internet IP and can stop selected containers after repeated failures. The Activity section shows processed-media history and a searchable runtime event log.
+## How it works
 
-## Install on Unraid
+```
+qBittorrent ──▶ Downloads/Complete/Movies  or  /TV
+                          │
+                Media Manager checks it
+          (ClamAV scan · risky-file check · ffprobe)
+                 ┌────────┴────────┐
+              rejected          approved
+                 │                 │
+   Quarantine/Rejected/     hardlinked into Quarantine/Pending/…
+   (a .txt report)                 │
+                         Radarr / Sonarr imports it into your library
+```
 
-In Unraid, open the Apps tab, search for Media Manager, and click Install.
+1. Your download client saves finished downloads into `Downloads/Complete/Movies` or `Downloads/Complete/TV`.
+2. Once a download has stopped changing for 2 minutes, Media Manager scans every file in it with ClamAV.
+3. It rejects the download if it contains risky files: programs and scripts (`.exe`, `.bat`, `.ps1`, `.sh`, `.js`, `.lnk`, `.msi` and similar) or archives (`.zip`, `.rar`, `.7z`, `.iso`).
+4. It checks each video with ffprobe and ignores samples, trailers and extras.
+5. Approved videos are **hardlinked** into `Quarantine/Pending`. A hardlink takes no extra space, and the original stays in place so your client can keep seeding. For a movie, only the largest video is staged; for TV, every episode is.
+6. Media Manager asks Radarr (movies) or Sonarr (TV) to import from `Quarantine/Pending`. It retries every 5 minutes until the import is done.
+7. Rejected downloads stay where they are, and a report explaining why is written to `Quarantine/Rejected`.
 
-The template maps host port 18473 to the container's WebUI on port 8080. It also creates a persistent appdata mapping at /mnt/user/appdata/media-manager to /state. Keep that mapping in place during updates so the settings, processed-media history, and latest 5,000 runtime log events remain available. When replacing an existing MediaValidator container, point /state at the same host folder the old container used.
+Media Manager remembers every download it has handled, so nothing is checked twice.
 
-Set the Media Data Root mapping to the host folder that contains both Downloads/Complete and Quarantine. The completed-downloads folder must contain Movies and TV directories. Keeping both folders under one container mount lets the validator hardlink approved files. ClamAV must see those same media files at its configured scan path, which defaults to /scan.
+## Before you install
 
-### ClamAV scan limits
+You need:
 
-By default clamd only scans the first part of large files: `MaxFileSize` is 100 MB and `MaxScanSize` is 400 MB, and files over those limits are reported as clean. To scan full-size videos, raise both limits in your ClamAV container's `clamd.conf` (for example `MaxFileSize 4000M` and `MaxScanSize 4000M`; clamd cannot fully scan files larger than its hard limit of about 4 GB, whatever these are set to). To reject anything ClamAV cannot fully scan instead, set `AlertExceedsMax yes`; Media Manager then rejects those files with a message that names the scan limits.
+- **Unraid 6.12 or later.**
+- **A ClamAV container** that listens on TCP port 3310 (clamd). Media Manager does not include ClamAV.
+- **Radarr and/or Sonarr** (v3 API or later).
+- **A download client** such as qBittorrent.
 
-If ClamAV is unreachable, times out, or returns an error, the download is not rejected. Media Manager logs a `SCAN RETRY` event and checks it again on the next cycle. Increase the ClamAV scan timeout on the Scanner page (default 900 seconds) if large files time out.
+### Folder layout
 
-Set a unique WEB_PASSWORD in the template. Open http://<Unraid-IP>:18473 and sign in through the Media Manager login page with username admin and the password you set. The app uses a private, time-limited browser session and provides a Sign out button. After 5 failed sign-ins from the same address, sign-in from that address is paused for 15 minutes and the Activity log records it. The setup page can check paths and service connections before saving.
+Put your downloads and the quarantine folder on **the same Unraid share**, so hardlinks work. For example, with a share called `data`:
 
-### VPN Guard
+```
+/mnt/user/data/
+├── Downloads/
+│   └── Complete/
+│       ├── Movies/      ← finished movie downloads
+│       └── TV/          ← finished TV downloads
+└── Quarantine/          ← created by Media Manager (Pending/, Rejected/)
+```
 
-VPN Guard is optional. Unraid uses Docker to run apps such as qBittorrent in containers. VPN Guard needs the Docker socket to list containers and stop the ones you select. The template leaves it off by default: edit the container, turn on Advanced View, and set the Docker socket path to `/var/run/docker.sock`. The UI lets you choose one container to check and which containers to stop after consecutive failures. VPN Guard compares the checked container's public IP with your home internet IP. To find the home IP it briefly runs a helper container from the Media Manager image on the Unraid host's network (named `media-manager-ipcheck-…`, removed right after) every 5 minutes, so the check stays correct even when Media Manager itself is on a VPN-routed network. It checks every 5 seconds by default and requires three failures before stopping anything. A triggered guard stays tripped until you re-arm it; re-arming does not restart stopped containers.
+The `Movies` and `TV` folder names must be spelled exactly like this, including capitals.
 
-To have apps come back on their own, turn on **Restart apps when the VPN is stable again** and choose how long the VPN must stay up (10 minutes by default). After a stop, VPN Guard keeps checking; once every check has passed for that long, it starts the containers it stopped and resumes normal protection. Any failed check restarts the countdown. It only starts containers that VPN Guard itself stopped. Auto-restart needs the container you check to keep running so it can confirm the VPN is back, so it cannot also be in the list of containers to stop. This fits setups where a VPN container (for example gluetun) is checked and the apps that route through it are stopped.
+In your download client, have Radarr's downloads finish in `Downloads/Complete/Movies` and Sonarr's in `Downloads/Complete/TV`. In qBittorrent, set the save path of the `radarr` and `sonarr` categories.
 
-If Media Manager runs on the same VPN-routed network as your apps (for example a custom Unraid network that your router sends through the VPN), choose **Media Manager (this app)** as the container to check. VPN Guard then checks Media Manager's own connection, which never stops, so you can stop qBittorrent and still use auto-restart. Don't use this option if your apps have their own VPN (such as gluetun or a VPN built into qBittorrent) while Media Manager is on a normal network; check that VPN container instead.
+### Turn off importing in Radarr and Sonarr
 
-Docker socket access is powerful: anyone who can control it can gain root-level control of the Unraid host. Keep Media Manager on a trusted network, use a strong password, and only add the socket mapping if you use VPN Guard. The Docker socket is not needed for Media Manager's media scanning and import features.
+Media Manager tells Radarr and Sonarr when to import. If they also import finished downloads on their own, they grab files before Media Manager has checked them.
 
-## Container image
+In **both** Radarr and Sonarr:
 
-The image is published as ghcr.io/dotumzane/media-manager:latest. Releases are also published under their version tag (for example `:v1.0.0`), and every commit gets a `:sha-<commit>` tag for rollback. To stay on one release, change the template's Repository to a version tag. The release notes are in the template's Changes section, which Unraid shows on the Docker page.
+1. Go to **Settings → Download Clients**.
+2. Under **Completed Download Handling**, turn **Enable** off.
+3. Click **Save**.
 
-## Credentials and Git
+Radarr and Sonarr still send downloads to your client. They just wait for Media Manager before importing.
 
-- Radarr and Sonarr API keys are entered through the setup page and stored in /state/config.json with owner-only file permissions.
-- Saved API keys are never returned to the browser. Leave a key field blank to keep a saved key; use its remove checkbox to clear it.
-- .gitignore and .dockerignore exclude local environment files, runtime configuration, state folders, and database files. Do not commit /state/config.json, .env, or deployment-specific secrets.
-- The source reads RADARR_API_KEY and SONARR_API_KEY from environment variables for compatibility, but contains no key values.
-- The setup UI uses HTTP. Keep it on a trusted local network; use HTTPS through a protected proxy for remote access.
+### Make sure Radarr, Sonarr and ClamAV can see the files
 
-## Existing settings
+Each app sees the share through its own container path:
 
-The setup page exposes the validator's current configurable values:
+| App | Needs to see | Typical mapping |
+|---|---|---|
+| Media Manager | the whole share | `/mnt/user/data` → `/data` |
+| Radarr / Sonarr | `Quarantine/Pending` | `/mnt/user/data` → `/data` (then they see `/data/Quarantine/Pending/…`) |
+| ClamAV | the `Complete` folder itself | `/mnt/user/data/Downloads/Complete` → `/scan` |
 
-- Completed-downloads and quarantine paths.
-- ClamAV host, port, shared scan path, and scan timeout.
-- Scan interval, file-settle time, and Radarr/Sonarr import retry interval.
-- Radarr and Sonarr URLs, API keys, and their import paths.
-- VPN check container, containers to stop, check interval, and failure threshold.
+ClamAV has to be mapped to the **Complete** folder itself, not the whole share. Media Manager sends paths such as `/scan/Movies/<download>/<file>`.
 
-The public source uses the generic ClamAV hostname clamav instead of publishing the prior private network address. If your setup uses another host, set it in the setup page. The state database remains at /state/validator.db.
+## Install
+
+1. In Unraid, open the **Apps** tab, search for **Media Manager**, and click **Install**.
+2. Fill in the template:
+
+   | Field | What to enter |
+   |---|---|
+   | **Setup UI Port** | `18473` (or any free port) |
+   | **Appdata** | `/mnt/user/appdata/media-manager`. Settings and history live here, so keep it across updates. |
+   | **Media Data Root** | The share from [Folder layout](#folder-layout), for example `/mnt/user/data`. It appears as `/data` inside Media Manager. |
+   | **Web UI Password** | A strong password. The username is always `admin`. |
+   | **Docker socket** *(Advanced View)* | Leave blank unless you use [VPN Guard](#vpn-guard-optional). |
+
+3. Click **Apply**.
+4. Open `http://<your-unraid-ip>:18473` and sign in as `admin` with your password.
+
+**Network:** the template uses Unraid's default `bridge` network, which works for most people. If your other apps use a custom network that gives each container its own IP address, you can put Media Manager on it too. Then open it at `http://<its-ip>:8080`.
+
+## First-time setup
+
+The web page has a section for each part. Every section has a **Test** or **Check** button. Use it, then click **Save changes** at the top right.
+
+> **Heads-up:** Media Manager starts checking as soon as the container runs, and it checks *everything* already in `Downloads/Complete/Movies` and `/TV`, including old downloads. Anything it approves is imported once Radarr and Sonarr are set up. If those folders hold downloads you've already imported, clear them out before installing (or expect Radarr and Sonarr to skip them as duplicates).
+
+### 1. Folders
+
+| Field | Default | Notes |
+|---|---|---|
+| Completed downloads folder | `/data/Downloads/Complete` | Must contain `Movies` and `TV`. |
+| Quarantine folder | `/data/Quarantine` | Created if missing. Must be on the same share as downloads. |
+
+Click **Check folders**. It confirms the downloads folder is readable and the quarantine location is writable.
+
+### 2. Scanner (ClamAV)
+
+| Field | Default | Notes |
+|---|---|---|
+| ClamAV host | `clamav` | Use ClamAV's **IP address** (see below). |
+| ClamAV port | `3310` | |
+| Scan path inside ClamAV | `/scan` | Where ClamAV sees the `Complete` folder. |
+| ClamAV scan timeout | `900` seconds | Raise it if very large files time out. |
+
+**Which host to use:**
+
+- ClamAV on `bridge` with port 3310 mapped: use your **Unraid server's IP**.
+- ClamAV on a custom network with its own IP: use **ClamAV's IP**. To find it, run this in the Unraid terminal:
+  ```bash
+  docker inspect ClamAV --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'
+  ```
+
+A container name like `clamav` usually doesn't work on Unraid's networks. If the Activity log shows `Name or service not known`, switch to an IP.
+
+Click **Test ClamAV**. It should say **ClamAV is responding**.
+
+**Let ClamAV scan whole videos.** By default clamd only scans files up to 100 MB (`MaxFileSize`) and 400 MB (`MaxScanSize`), and it reports anything larger as clean without fully scanning it. Most videos are larger. In your ClamAV container's `clamd.conf`, set:
+
+```
+MaxFileSize 4000M
+MaxScanSize 4000M
+```
+
+clamd cannot fully scan files over about 4 GB, whatever these are set to. To reject anything ClamAV can't fully scan instead, add `AlertExceedsMax yes`.
+
+If ClamAV is down or times out, downloads are **not** rejected. Media Manager logs `SCAN RETRY` and tries again on the next cycle.
+
+### 3. Radarr and Sonarr
+
+| Field | Example | Notes |
+|---|---|---|
+| URL | `http://192.168.1.10:7878` (Radarr), `:8989` (Sonarr) | An address Media Manager can reach. |
+| API key | | In Radarr/Sonarr: **Settings → General → Security → API Key**. |
+| Import folder | `/data/Quarantine/Pending/Movies` · `/data/Quarantine/Pending/TV` | The `Pending` folder **as Radarr/Sonarr see it**. |
+
+Click **Test Radarr** and **Test Sonarr**, then **Save changes**.
+
+If Radarr and Sonarr map the share differently from Media Manager, the import folder must use *their* path. For example, if Radarr maps `/mnt/user/data` to `/media`, enter `/media/Quarantine/Pending/Movies`.
+
+## VPN Guard (optional)
+
+VPN Guard checks that your download traffic goes through your VPN. If it doesn't, VPN Guard stops the apps you choose before they can download over your home connection.
+
+### Connect it to Docker
+
+VPN Guard needs Unraid's Docker socket so it can see, stop and start containers:
+
+1. In the **Docker** tab, click Media Manager → **Edit**, and switch to **Advanced View** (top right).
+2. Set **Docker socket (VPN Guard, optional)** to `/var/run/docker.sock`.
+   - Don't see that field? Your install predates version 1.0. Click **Add another Path, Port, Variable, Label or Device** and add a **Path** with Container Path `/var/run/docker.sock`, Host Path `/var/run/docker.sock`, and Access Mode **Read/Write**.
+3. Click **Apply**, sign in again, open **VPN Guard**, and click **Refresh container list**.
+
+> Docker access is powerful: whoever controls Media Manager could control every container on the server. Use a strong password and keep Media Manager on your home network.
+
+### Choose what to check
+
+VPN Guard compares two public IP addresses: the one your checked app uses, and your **home** internet IP, which it looks up from the Unraid host. If they differ, traffic is going through the VPN.
+
+Pick the **Container to check** that matches your setup:
+
+| Your setup | Container to check |
+|---|---|
+| Your apps' network is sent through the VPN (for example by your router), and Media Manager is on that same network | **Media Manager (this app)** |
+| A VPN container such as gluetun, with apps routed through it | the **VPN container** (for example `gluetun`) |
+| qBittorrent with a VPN built in (for example a `*vpn` image) | **qBittorrent** |
+
+The container you check (unless it's Media Manager) needs `curl` and `sh` inside it. Most qBittorrent and VPN images have them.
+
+### Choose what to stop
+
+Tick the apps to stop when the VPN fails, usually qBittorrent plus Radarr, Sonarr and Prowlarr. VPN Guard checks every 5 seconds and stops them after **3 failed checks in a row**, so one blip doesn't cause a shutdown.
+
+### Restart automatically (optional)
+
+Turn on **Restart apps when the VPN is stable again** and set **Stable for** (10 minutes by default). After a stop, VPN Guard keeps checking. Once every check has passed for that long, it starts the apps it stopped. Any failed check restarts the countdown. Apps you stopped yourself are left alone.
+
+Auto-restart needs the checked container to keep running, so it can't also be in the stop list. Checking **Media Manager (this app)** or a VPN container avoids this.
+
+Without auto-restart, a stop is permanent until you start the apps yourself and click **Re-arm after a stop**.
+
+### Turn it on
+
+Turn on **Enable VPN Guard**, click **Save changes**, then click **Check now**. You should see your home IP and the checked IP, which should be different, and the status **Protected**.
+
+To find your home IP, VPN Guard runs a helper container for about a second every 5 minutes, named `media-manager-ipcheck-…`. You may spot it briefly in the Docker tab. It removes itself.
+
+## Using it day to day
+
+- **Activity → Media history** lists every download with its result: approved, rejected, waiting to import, or imported.
+- **Activity → Event log** shows everything Media Manager does, including scans, rejections, imports and VPN Guard actions. The latest 5,000 entries are kept.
+- **Rejected downloads** stay in `Downloads/Complete`. A report explaining why is in `Quarantine/Rejected/`. Delete the download yourself once you've looked.
+- **Approved downloads** also stay in `Downloads/Complete` (as the original of the hardlink) for seeding. Remove them through your download client as usual.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| `SCAN RETRY … Name or service not known` | The ClamAV host is a name that doesn't resolve. Use ClamAV's IP address ([Scanner](#2-scanner-clamav)). |
+| `SCAN RETRY … did not finish within 900 seconds` | Raise **ClamAV scan timeout**, or check that ClamAV isn't overloaded. |
+| `ClamAV error … lstat() failed` or `No such file` | ClamAV can't see the file. Map the `Complete` folder itself to `/scan` in ClamAV. |
+| Rejected: `Risky extra file(s)` | The download contains a program, script or archive. This is on purpose: Media Manager never unpacks archives. |
+| Rejected: `Hardlink failure … cross-device link` | Downloads and quarantine are on different shares or disks. Put both on one share. |
+| Stuck on **Waiting to import** | Check the Event log for `IMPORT RETRY`. Usually the Radarr/Sonarr **Import folder** path doesn't match how they see `Quarantine/Pending`. |
+| Imports happen before scanning | Turn off **Completed Download Handling** in Radarr and Sonarr ([how](#turn-off-importing-in-radarr-and-sonarr)). |
+| VPN Guard shows **Waiting for … to start** | The checked container is stopped. Start it, or check **Media Manager (this app)** instead. |
+| VPN Guard stops apps although the VPN works | Make sure you're on 1.1.2 or later, then pick the right [container to check](#choose-what-to-check). |
+| Sign-in says **Too many failed sign-ins** | Wait 15 minutes. It pauses after 5 wrong passwords from the same address. |
+| Question mark instead of the app icon in Unraid | Edit the container and set **Icon URL** (Advanced View) to `https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.png`. |
+
+Still stuck? [Open an issue](https://github.com/DotumZane/media-manager/issues) with the relevant Event log lines. Remove any IP addresses or API keys first.
+
+## Settings reference
+
+| Setting | Default | Range |
+|---|---|---|
+| Check every (scan interval) | 60 s | 1–3600 |
+| Wait for files to settle | 120 s | 0–86400 |
+| Retry imports every | 300 s | 1–86400 |
+| ClamAV port | 3310 | 1–65535 |
+| ClamAV scan timeout | 900 s | 30–7200 |
+| VPN check every | 5 s | 5–120 |
+| VPN failures before stopping | 3 | 1–10 |
+| VPN stable for (auto-restart) | 10 min | 1–1440 |
+
+Settings are stored in `/state/config.json` and history in `/state/validator.db`, inside your appdata folder. Most settings can also be pre-set with environment variables (`INPUT`, `QUARANTINE`, `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SCAN_ROOT`, `CLAMAV_TIMEOUT`, `RADARR_URL`, `RADARR_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`, `RADARR_IMPORT_ROOT`, `SONARR_IMPORT_ROOT`, `SCAN_INTERVAL`, `SETTLE_SECONDS`, `IMPORT_RETRY_SECONDS`). Anything saved on the setup page takes precedence.
+
+## Updating and versions
+
+- In Unraid's **Docker** tab, click **Check for Updates**, then **Apply update**. Your settings and history are kept.
+- The image is `ghcr.io/dotumzane/media-manager`. `:latest` follows each release. Each release also has its own tag (for example `:v1.2.0`), and every build has a `:sha-<commit>` tag.
+- To stay on one version, edit the container and change **Repository** to a version tag.
+- Release notes are in the template's **Changes** section, which Unraid shows on the Docker page.
+
+## Moving from MediaValidator
+
+If you ran the older MediaValidator container, keep its history so old downloads aren't checked again:
+
+1. Stop MediaValidator. Don't run both, or both will process the same downloads.
+2. Install Media Manager. Set **Appdata** to the folder MediaValidator used for `/state` (for example `/mnt/user/appdata/media-validator/state`), and **Media Data Root** to the same share it used.
+3. Sign in and go through [First-time setup](#first-time-setup). Settings that MediaValidator kept in environment variables need to be entered once.
+4. Once everything works, remove the MediaValidator container. Keep its state folder, because Media Manager now uses it.
+
+## Security and privacy
+
+- The setup page uses a private sign-in session (12 hours) and pauses sign-in after 5 failed attempts.
+- Radarr and Sonarr API keys are stored only in `/state/config.json`, readable by its owner only, and are never sent back to the browser. Leave a key field blank to keep the saved key.
+- The page uses plain HTTP. Keep it on your home network; for remote access, put it behind a VPN or an HTTPS reverse proxy with its own sign-in.
+- The Docker socket is only needed for VPN Guard. Without it, Media Manager cannot touch other containers.
+- Media Manager only contacts your ClamAV, Radarr and Sonarr, and, for VPN Guard, `api.ipify.org` to look up public IPs.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
