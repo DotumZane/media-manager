@@ -16,6 +16,12 @@ The template maps host port 18473 to the container's WebUI on port 8080. It also
 
 Set the Media Data Root mapping to the host folder that contains both Downloads/Complete and Quarantine. The completed-downloads folder must contain Movies and TV directories. Keeping both folders under one container mount lets the validator hardlink approved files. ClamAV must see those same media files at its configured scan path, which defaults to /scan.
 
+### ClamAV scan limits
+
+By default clamd only scans the first part of large files: `MaxFileSize` is 100 MB and `MaxScanSize` is 400 MB, and files over those limits are reported as clean. To scan full-size videos, raise both limits in your ClamAV container's `clamd.conf` (for example `MaxFileSize 4000M` and `MaxScanSize 4000M`; clamd cannot fully scan files larger than its hard limit of about 4 GB, whatever these are set to). To reject anything ClamAV cannot fully scan instead, set `AlertExceedsMax yes`; Media Manager then rejects those files with a message that names the scan limits.
+
+If ClamAV is unreachable, times out, or returns an error, the download is not rejected. Media Manager logs a `SCAN RETRY` event and checks it again on the next cycle. Increase the ClamAV scan timeout on the Scanner page (default 900 seconds) if large files time out.
+
 Set a unique WEB_PASSWORD in the template. Open http://<Unraid-IP>:18473 and sign in through the Media Manager login page with username admin and the password you set. The app uses a private, time-limited browser session and provides a Sign out button. The setup page can check paths and service connections before saving.
 
 ### VPN Guard
@@ -41,7 +47,7 @@ The image is published as ghcr.io/dotumzane/media-manager:latest. The workflow a
 The setup page exposes the validator's current configurable values:
 
 - Completed-downloads and quarantine paths.
-- ClamAV host, port, and shared scan path.
+- ClamAV host, port, shared scan path, and scan timeout.
 - Scan interval, file-settle time, and Radarr/Sonarr import retry interval.
 - Radarr and Sonarr URLs, API keys, and their import paths.
 - VPN check container, containers to stop, check interval, and failure threshold.

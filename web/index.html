@@ -135,6 +135,12 @@
                     <span>Retry imports every</span>
                     <div class="input-suffix"><input name="import_retry_seconds" type="number" min="1" max="86400" required /><span>seconds</span></div>
                   </label>
+                  <label class="field">
+                    <span>ClamAV scan timeout</span>
+                    <div class="input-suffix"><input name="clamav_timeout" type="number" min="30" max="7200" required /><span>seconds</span></div>
+                    <small>Large videos can take minutes. A timeout retries the download later; it is not rejected.</small>
+                  </label>
+                  <div class="field wide"><small>ClamAV only scans files up to its MaxFileSize and MaxScanSize limits (100 MB and 400 MB by default) and reports larger files as clean. Raise both limits in clamd.conf to scan full-size videos, or turn on AlertExceedsMax to reject anything it cannot fully scan.</small></div>
                 </div>
                 <div class="card-actions">
                   <div class="action-group">

@@ -14,7 +14,7 @@ let activityRequestId = 0;
 let activitySearchTimer = null;
 const settingNames = [
   "input_path", "quarantine_path", "clamav_host", "clamav_port",
-  "clamav_scan_root", "radarr_url", "radarr_api_key", "radarr_import_root",
+  "clamav_scan_root", "clamav_timeout", "radarr_url", "radarr_api_key", "radarr_import_root",
   "sonarr_url", "sonarr_api_key", "sonarr_import_root", "scan_interval",
   "settle_seconds", "import_retry_seconds", "vpn_check_container",
   "vpn_check_interval", "vpn_failure_threshold",

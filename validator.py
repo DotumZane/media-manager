@@ -36,6 +36,7 @@ def default_settings():
         "clamav_host": os.getenv("CLAMAV_HOST", "clamav"),
         "clamav_port": os.getenv("CLAMAV_PORT", "3310"),
         "clamav_scan_root": os.getenv("CLAMAV_SCAN_ROOT", "/scan"),
+        "clamav_timeout": os.getenv("CLAMAV_TIMEOUT", "900"),
         "radarr_url": os.getenv("RADARR_URL", ""),
         "radarr_api_key": os.getenv("RADARR_API_KEY", ""),
         "sonarr_url": os.getenv("SONARR_URL", ""),
@@ -111,6 +112,7 @@ def normalize_settings(raw):
 
     for field, minimum, maximum in (
         ("scan_interval", 1, 3600),
+        ("clamav_timeout", 30, 7200),
         ("settle_seconds", 0, 86400),
         ("import_retry_seconds", 1, 86400),
         ("vpn_check_interval", 5, 120),
@@ -159,6 +161,7 @@ def apply_settings(settings):
     global CLAMAV_SCAN_ROOT, RADARR_URL, RADARR_API_KEY, SONARR_URL
     global SONARR_API_KEY, RADARR_IMPORT_ROOT, SONARR_IMPORT_ROOT
     global SCAN_INTERVAL, SETTLE_SECONDS, IMPORT_RETRY_SECONDS
+    global CLAMAV_TIMEOUT
 
     with CONFIG_LOCK:
         CONFIG = dict(settings)
@@ -167,6 +170,7 @@ def apply_settings(settings):
         CLAMAV_HOST = CONFIG["clamav_host"]
         CLAMAV_PORT = CONFIG["clamav_port"]
         CLAMAV_SCAN_ROOT = CONFIG["clamav_scan_root"].rstrip("/")
+        CLAMAV_TIMEOUT = CONFIG["clamav_timeout"]
         RADARR_URL = CONFIG["radarr_url"]
         RADARR_API_KEY = CONFIG["radarr_api_key"]
         SONARR_URL = CONFIG["sonarr_url"]
@@ -962,6 +966,8 @@ def log(msg):
     upper = msg.upper()
     if upper.startswith(("ERROR", "REJECTED", "IMPORT RETRY")):
         level = "error"
+    elif upper.startswith("SCAN RETRY"):
+        level = "working"
     elif upper.startswith(("APPROVED", "IMPORT COMPLETE", "VPN GUARD: CONNECTION VERIFIED", "VPN GUARD: CONNECTION CHECK RECOVERED")):
         level = "success"
     elif upper.startswith(("CHECKING", "VPN GUARD: CHECK FAILED")):
@@ -1044,7 +1050,30 @@ def already_processed(signature):
     return row is not None
 
 
+SCAN_RETRY_LOG_SECONDS = 15 * 60
+SCAN_RETRIES = {}
+
+
+def note_scan_retry(signature, label, reason):
+    # Log the first failure, then at most every SCAN_RETRY_LOG_SECONDS,
+    # so a ClamAV outage does not flood the activity log every cycle.
+    now = time.time()
+    for key, (_, last_logged) in list(SCAN_RETRIES.items()):
+        if now - last_logged > 86400:
+            SCAN_RETRIES.pop(key, None)
+
+    first_seen, last_logged = SCAN_RETRIES.get(signature, (now, 0))
+    if now - last_logged >= SCAN_RETRY_LOG_SECONDS:
+        last_logged = now
+        log(
+            f"SCAN RETRY {label}: {reason}. "
+            "The download was not rejected and will be checked again."
+        )
+    SCAN_RETRIES[signature] = (first_seen, last_logged)
+
+
 def remember(signature, job, result):
+    SCAN_RETRIES.pop(signature, None)
     with DB_LOCK:
         db.execute(
             """
@@ -1167,22 +1196,33 @@ def clamav_scan(path):
         "zSCAN " + daemon_path
     ).encode("utf-8") + b"\0"
 
-    with socket.create_connection(
-        (CLAMAV_HOST, CLAMAV_PORT),
-        timeout=30
-    ) as sock:
+    # Returns ("clean" | "infected" | "error", detail). "error" means the
+    # file could not be scanned and the job should be retried later.
+    try:
+        with socket.create_connection(
+            (CLAMAV_HOST, CLAMAV_PORT),
+            timeout=CLAMAV_TIMEOUT
+        ) as sock:
 
-        sock.sendall(command)
+            sock.sendall(command)
 
-        response = b""
+            response = b""
 
-        while b"\0" not in response:
-            data = sock.recv(4096)
+            while b"\0" not in response:
+                data = sock.recv(4096)
 
-            if not data:
-                break
+                if not data:
+                    break
 
-            response += data
+                response += data
+
+    except socket.timeout:
+        return "error", (
+            f"ClamAV did not finish within {CLAMAV_TIMEOUT} seconds"
+        )
+
+    except OSError as exc:
+        return "error", f"ClamAV communication failure: {exc}"
 
     text = response.split(
         b"\0", 1
@@ -1190,13 +1230,19 @@ def clamav_scan(path):
         "utf-8", "replace"
     )
 
-    if " FOUND" in text:
-        return False, f"MALWARE DETECTED: {text}"
+    if text.endswith(" FOUND"):
+        if "Heuristics.Limits.Exceeded" in text:
+            return "infected", (
+                "File is larger than ClamAV's scan limits "
+                "(raise MaxFileSize and MaxScanSize in clamd.conf): "
+                f"{text}"
+            )
+        return "infected", f"MALWARE DETECTED: {text}"
 
     if text.endswith(" OK"):
-        return True, text
+        return "clean", text
 
-    return False, f"CLAMAV ERROR: {text}"
+    return "error", f"ClamAV error: {text or 'empty response'}"
 
 
 def ffprobe_video(path):
@@ -1645,43 +1691,27 @@ def process_job(category, entry):
         f"{category}/{entry.name}"
     )
 
-    log(
-        f"Checking {label}"
-    )
+    if signature not in SCAN_RETRIES:
+        log(
+            f"Checking {label}"
+        )
 
     # Scan EVERY file using ClamAV.
     for p in files:
 
         try:
-            clean, reason = clamav_scan(p)
+            verdict, reason = clamav_scan(p)
 
         except Exception as exc:
+            verdict, reason = "error", f"ClamAV scan failed: {exc}"
 
-            reason = (
-                "ClamAV communication failure: "
-                f"{exc}"
-            )
-
-            rejected_report(
-                category,
-                entry,
-                reason
-            )
-
-            remember(
-                signature,
-                label,
-                "REJECTED"
-            )
-
-            log(
-                f"REJECTED {label}: "
-                f"{reason}"
-            )
-
+        if verdict == "error":
+            # Not a verdict on the file: leave the job unprocessed so the
+            # next scan cycle tries again once ClamAV is reachable.
+            note_scan_retry(signature, label, reason)
             return
 
-        if not clean:
+        if verdict != "clean":
 
             rejected_report(
                 category,
