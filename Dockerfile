@@ -13,6 +13,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY validator.py /app/validator.py
+COPY icon.svg /app/icon.svg
 COPY web /app/web
 
 ENV WEB_HOST=0.0.0.0 \
