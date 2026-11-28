@@ -343,7 +343,13 @@ def docker_container_records():
         container_id = str(item.get("Id", ""))
         names = item.get("Names") or []
         name = str(names[0] if names else "").lstrip("/")
-        if not name or is_media_manager_container(item, container_id):
+        labels = item.get("Labels") or {}
+        if (
+            not name
+            or name.startswith(HELPER_PREFIX)
+            or labels.get("net.mediamanager.helper")
+            or is_media_manager_container(item, container_id)
+        ):
             continue
         result.append({
             "id": container_id,
@@ -355,14 +361,100 @@ def docker_container_records():
     return sorted(result, key=lambda item: item["name"].lower())
 
 
-def public_ip():
-    request = urllib.request.Request(
-        "https://api.ipify.org",
-        headers={"User-Agent": "MediaManager-VPNGuard/1.0"},
+def docker_stdout(output):
+    """Return stdout text from a Docker exec or logs stream (multiplexed or raw)."""
+    stdout = bytearray()
+    if output and len(output) >= 8 and output[0] in (1, 2):
+        cursor = 0
+        while cursor + 8 <= len(output):
+            stream = output[cursor]
+            size = int.from_bytes(output[cursor + 4:cursor + 8], "big")
+            cursor += 8
+            chunk = output[cursor:cursor + size]
+            cursor += size
+            if stream == 1:
+                stdout.extend(chunk)
+    else:
+        stdout.extend(output)
+    return stdout.decode("ascii", "ignore").strip()
+
+
+DEFAULT_IMAGE = "ghcr.io/dotumzane/media-manager:latest"
+HELPER_PREFIX = "media-manager-ipcheck-"
+HOME_IP_REFRESH_SECONDS = 5 * 60
+HOME_IP_MAX_AGE_SECONDS = 60 * 60
+HOME_IP_LOCK = threading.Lock()
+HOME_IP = {"value": "", "checked": 0.0}
+
+
+def own_image():
+    try:
+        info = json.loads(docker_request(
+            "GET", f"/containers/{quote(socket.gethostname(), safe='')}/json"
+        ).decode("utf-8"))
+        return (info.get("Config") or {}).get("Image") or DEFAULT_IMAGE
+    except Exception:
+        return DEFAULT_IMAGE
+
+
+def host_public_ip():
+    """Look up the public IP of the Unraid host's own connection.
+
+    Media Manager may sit on a network that is routed through the VPN, so its
+    own public IP is not a reliable "home" reference. Run a short-lived
+    helper from Media Manager's image on the host network instead.
+    """
+    code = (
+        "import urllib.request as u;"
+        "r=u.Request('https://api.ipify.org',headers={'User-Agent':'MediaManager-VPNGuard/1.0'});"
+        "print(u.urlopen(r,timeout=8).read(128).decode().strip())"
     )
-    with urllib.request.urlopen(request, timeout=5) as response:
-        value = response.read(128).decode("ascii", "ignore").strip()
-    return str(ipaddress.ip_address(value))
+    name = HELPER_PREFIX + secrets.token_hex(4)
+    created = docker_request(
+        "POST",
+        f"/containers/create?name={name}",
+        {
+            "Image": own_image(),
+            "Entrypoint": ["python3", "-c", code],
+            "Cmd": [],
+            "Labels": {"net.mediamanager.helper": "ipcheck"},
+            "HostConfig": {"NetworkMode": "host"},
+        },
+        timeout=10,
+    )
+    helper_id = json.loads(created.decode("utf-8"))["Id"]
+    encoded = quote(helper_id, safe="")
+    try:
+        docker_request("POST", f"/containers/{encoded}/start", timeout=10, ok_statuses=(304,))
+        waited = json.loads(docker_request("POST", f"/containers/{encoded}/wait", timeout=20).decode("utf-8"))
+        logs = docker_request("GET", f"/containers/{encoded}/logs?stdout=1&stderr=0", timeout=10)
+        value = docker_stdout(logs)
+        if waited.get("StatusCode") != 0 or not value:
+            raise RuntimeError("The home IP lookup did not return an address.")
+        return str(ipaddress.ip_address(value))
+    finally:
+        try:
+            docker_request("DELETE", f"/containers/{encoded}?force=1", timeout=10)
+        except Exception:
+            pass
+
+
+def home_ip():
+    """Home public IP, cached; a stale value is used if a refresh fails."""
+    now = time.time()
+    with HOME_IP_LOCK:
+        if HOME_IP["value"] and now - HOME_IP["checked"] < HOME_IP_REFRESH_SECONDS:
+            return HOME_IP["value"]
+        try:
+            value = host_public_ip()
+        except Exception:
+            if HOME_IP["value"] and now - HOME_IP["checked"] < HOME_IP_MAX_AGE_SECONDS:
+                return HOME_IP["value"]
+            raise
+        if HOME_IP["value"] and value != HOME_IP["value"]:
+            log("VPN GUARD: Home internet IP changed.")
+        HOME_IP.update(value=value, checked=now)
+        return value
 
 
 def container_public_ip(container_id):
@@ -386,18 +478,7 @@ def container_public_ip(container_id):
     )
     exit_info = docker_request("GET", f"/exec/{encoded_exec_id}/json")
     exit_code = json.loads(exit_info.decode("utf-8")).get("ExitCode")
-    stdout = bytearray()
-    if output and len(output) >= 8 and output[0] in (1, 2):
-        cursor = 0
-        while cursor + 8 <= len(output):
-            size = int.from_bytes(output[cursor + 4:cursor + 8], "big")
-            cursor += 8
-            chunk = output[cursor:cursor + size]
-            cursor += size
-            stdout.extend(chunk)
-    else:
-        stdout.extend(output)
-    value = stdout.decode("ascii", "ignore").strip()
+    value = docker_stdout(output)
     if exit_code != 0 or not value:
         raise RuntimeError("The selected container could not check its public IP. Confirm it is running and has curl installed.")
     return str(ipaddress.ip_address(value))
@@ -525,9 +606,9 @@ def run_vpn_check(trigger=True):
             container_address = ""
             check_error = ""
             try:
-                check_address = public_ip()
+                check_address = home_ip()
             except Exception:
-                check_error = "Media Manager could not determine its public IP."
+                check_error = "Could not look up your home internet IP from the Unraid host."
             try:
                 container_address = container_public_ip(monitor["id"])
             except Exception:
@@ -539,7 +620,7 @@ def run_vpn_check(trigger=True):
                     check_address, container_address, trigger,
                 )
             if check_address == container_address:
-                failure = "The monitored container is using the same public IP as Media Manager."
+                failure = f"{monitor['name']} is using your home internet IP, not the VPN."
                 check_ok = False
             else:
                 failure = "The monitored container public IP could not be verified as different."
@@ -548,7 +629,7 @@ def run_vpn_check(trigger=True):
                 previous_status = read_vpn_status()
                 previous_failures = previous_status.get("consecutive_failures", 0)
                 success_state = "protected" if settings["vpn_enabled"] else "disabled"
-                success_message = f"{monitor['name']} is using a different public IP."
+                success_message = f"{monitor['name']} is using a different public IP from your home connection."
                 if not settings["vpn_enabled"]:
                     success_message += " VPN Guard is off."
                 set_vpn_status(
@@ -609,12 +690,12 @@ def run_vpn_recovery_check():
                 reason = f"{check_name} is not running, so the VPN cannot be confirmed"
             else:
                 try:
-                    check_address = public_ip()
+                    check_address = home_ip()
                     container_address = container_public_ip(monitor["id"])
                 except Exception:
                     reason = "the VPN check could not complete"
                 if not reason and check_address == container_address:
-                    reason = f"{check_name} is using the same public IP as Media Manager"
+                    reason = f"{check_name} is using your home internet IP"
         except Exception as exc:
             reason = docker_connection_message(exc)
 

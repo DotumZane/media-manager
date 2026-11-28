@@ -234,7 +234,7 @@
                   </div>
                   <div class="vpn-status-details">
                     <div><span>Last check</span><strong id="vpn-last-check">Not checked</strong></div>
-                    <div><span>Media Manager IP</span><strong id="vpn-manager-ip">—</strong></div>
+                    <div><span>Home IP (Unraid)</span><strong id="vpn-manager-ip">—</strong></div>
                     <div><span>Checked container IP</span><strong id="vpn-container-ip">—</strong></div>
                     <div><span>Failed checks</span><strong id="vpn-failure-count">0</strong></div>
                   </div>
@@ -279,7 +279,7 @@
                     <select name="vpn_check_container" id="vpn-check-container" required>
                       <option value="">Loading containers…</option>
                     </select>
-                    <small>Usually qBittorrent. It compares with Media Manager’s public IP; the container needs curl and sh.</small>
+                    <small>Usually qBittorrent. Its public IP must differ from your home internet IP, which Media Manager looks up from the Unraid host. The container needs curl and sh.</small>
                   </label>
                   <label class="field">
                     <span>Check every</span>
