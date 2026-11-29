@@ -170,6 +170,51 @@ class StopAndRestartTests(unittest.TestCase):
         self.mm.run_vpn_recovery_check()
         self.assertFalse(self.status()["tripped"])
 
+    def test_stop_that_times_out_but_works_is_still_restarted(self):
+        real_stop = self.docker.stop
+        def slow_stop(cid, grace_seconds=10):
+            real_stop(cid, grace_seconds)
+            if cid == "id-qbittorrent":
+                raise TimeoutError("timed out")
+        self.mm.stop_container = slow_stop
+        self.trip()
+        status = self.status()
+        self.assertEqual(sorted(status["stopped_containers"]), ["qbittorrent", "sonarr"])
+        self.assertNotIn("Stop errors", status["last_message"])
+        self.docker.vpn_up = True
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(sorted(self.docker.started), ["qbittorrent", "sonarr"])
+
+    def test_stop_that_really_fails_is_reported(self):
+        def broken(cid, grace_seconds=10):
+            if cid == "id-sonarr":
+                raise RuntimeError("Docker returned 500")
+            self.docker.running[cid[3:]] = False
+        self.mm.stop_container = broken
+        self.trip()
+        self.assertEqual(self.status()["stopped_containers"], ["qbittorrent"])
+        self.assertIn("Stop errors: sonarr: Docker returned 500", self.status()["last_message"])
+
+    def test_trip_with_nothing_running_rearms_when_stable(self):
+        self.docker.running.update(qbittorrent=False, sonarr=False)
+        self.trip()
+        self.assertTrue(self.status()["tripped"])
+        self.docker.vpn_up = True
+        self.mm.run_vpn_recovery_check()
+        self.assertTrue(self.status()["restart_at"], "shows as restart pending, not stuck")
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.assertFalse(self.status()["tripped"])
+        self.assertEqual(self.docker.started, [])
+
+    def test_retry_shows_as_restart_pending(self):
+        self.restart_window()
+        self.mm.start_container = lambda cid: None
+        self.mm.run_vpn_recovery_check()
+        self.assertTrue(self.status()["restart_at"])
+
     def test_auto_restart_needs_check_container_running(self):
         with self.assertRaises(ValueError) as caught:
             self.mm.normalize_settings(dict(BASE, vpn_shutdown_containers=["gluetun", "qbittorrent"]))

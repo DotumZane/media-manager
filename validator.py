@@ -899,7 +899,9 @@ load_vpn_trip()
 
 def stop_container(container_id, grace_seconds=10):
     encoded_id = quote(container_id, safe="")
-    docker_request("POST", f"/containers/{encoded_id}/stop?t={int(grace_seconds)}", timeout=8)
+    # Docker answers only once the app has stopped, which can take the whole
+    # grace period, so wait longer than that.
+    docker_request("POST", f"/containers/{encoded_id}/stop?t={int(grace_seconds)}", timeout=grace_seconds + 30)
 
 
 def start_container(container_id):
@@ -930,16 +932,23 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         return read_vpn_status()
 
     selected = set(settings["vpn_shutdown_containers"])
-    stopped = []
-    stop_errors = []
-    for item in containers:
-        if item["name"] not in selected or not item["running"]:
-            continue
+    targets = [item for item in containers if item["name"] in selected and item["running"]]
+    errors = {}
+    for item in targets:
         try:
             stop_container(item["id"])
-            stopped.append(item["name"])
         except Exception as exc:
-            stop_errors.append(f"{item['name']}: {str(exc)[:160]}")
+            errors[item["name"]] = str(exc)[:160]
+    # A stop that errored (a timeout, say) may still have worked; look again so
+    # every app that's now stopped is remembered and started again later.
+    if errors:
+        try:
+            now_running = {item["name"] for item in docker_container_records() if item["running"]}
+        except Exception:
+            now_running = set(errors)
+        errors = {name: error for name, error in errors.items() if name in now_running}
+    stopped = [item["name"] for item in targets if item["name"] not in errors]
+    stop_errors = [f"{name}: {error}" for name, error in errors.items()]
     message = f"VPN Guard triggered: {failure}"
     if stopped:
         message += " Stopped: " + ", ".join(stopped) + "."
@@ -1061,8 +1070,6 @@ def run_vpn_recovery_check():
         if not status.get("tripped") or not settings["vpn_auto_restart"]:
             return status
         stopped_names = list(status.get("stopped_containers") or [])
-        if not stopped_names:
-            return status
 
         now = time.time()
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
@@ -1089,7 +1096,7 @@ def run_vpn_recovery_check():
         except Exception as exc:
             reason = docker_connection_message(exc)
 
-        names = ", ".join(stopped_names)
+        names = ", ".join(stopped_names) or "no apps"
         if reason:
             if status.get("recovery_started"):
                 log(f"VPN GUARD: Auto-restart countdown reset: {reason}.")
@@ -1116,12 +1123,25 @@ def run_vpn_recovery_check():
                 recovery_started=started_at, restart_at=restart_at,
                 last_message=(
                     f"VPN is back. Restarting {names} in about {remaining} minute(s) "
-                    "if every check keeps passing."
+                    "if every check keeps passing." if stopped_names else
+                    f"VPN is back. Re-arming in about {remaining} minute(s) if every check keeps passing."
                 ),
             )
 
         if now < status.get("next_restart_try", 0):
             return status
+        if not stopped_names:
+            message = (f"VPN stable for {settings['vpn_restart_after_minutes']} minute(s). "
+                       "VPN Guard hadn't stopped any apps, so there was nothing to start.")
+            log("VPN GUARD: " + message)
+            return set_vpn_status(
+                state="protected", enabled=settings["vpn_enabled"], tripped=False,
+                last_check=timestamp, check_ok=True,
+                check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
+                consecutive_failures=0, stopped_containers=[],
+                recovery_started=0, restart_at="", restart_attempts=0, next_restart_try=0,
+                last_message=message,
+            )
 
         by_name = {item["name"]: item for item in containers}
         errors = {}
@@ -1168,7 +1188,8 @@ def run_vpn_recovery_check():
             return set_vpn_status(
                 last_check=timestamp, check_ok=True,
                 check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
-                stopped_containers=not_running, recovery_started=started_at, restart_at="",
+                stopped_containers=not_running, recovery_started=started_at,
+                restart_at=datetime.fromtimestamp(now + wait).astimezone().isoformat(timespec="seconds"),
                 restart_attempts=attempts, next_restart_try=now + wait, last_message=message,
             )
 
