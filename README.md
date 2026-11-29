@@ -267,6 +267,16 @@ Connect Pulsarr to see who asked for each title, and to catch requests that were
 
 Downloads then show **Requested by** and the time it was requested. Requests waiting for approval in Pulsarr, or sent to Radarr/Sonarr but not grabbed yet, appear under **Waiting for a release**.
 
+### Overseerr or Jellyseerr (optional)
+
+Works the same way as Pulsarr, and you can use both:
+
+1. In Overseerr or Jellyseerr, copy the API key from **Settings → General**.
+2. Open **Overseerr** in Media Manager's sidebar, enter the address (usually port `5055`) and the key.
+3. Click **Test Overseerr / Jellyseerr**, then **Save changes**.
+
+Declined requests are left out. Media Manager shows usernames, never email addresses.
+
 ### Light and dark mode
 
 The button next to **Sign out** switches between **Auto** (follows your computer or phone), **Light** and **Dark**. The choice is remembered in that browser.
@@ -281,13 +291,19 @@ Each download shows the movie or show, which episodes, quality, size and indexer
 
 A timeline shows when each step happened, for example "Grabbed 9:02 PM · downloaded in 12 min · checked 9:16 PM · imported 9:17 PM · in Plex 9:19 PM". Media Manager records these in the background every minute, even when the page is closed, and keeps downloads after qBittorrent, Radarr and Sonarr have forgotten them. Finished downloads stay on the page for two days; tick **Show older finished** to see the full history.
 
-It uses the Radarr and Sonarr connections you already have. For live progress and stalled-torrent warnings, connect qBittorrent:
+It uses the Radarr and Sonarr connections you already have. For live speed, time left, stalled-download warnings and **Pause/Resume**, connect your download client under **Download clients** in the sidebar. You can connect more than one:
 
-1. Open **qBittorrent** in the sidebar.
-2. Enter the Web UI address, for example `http://10.99.1.201:8080`, plus its username and password.
-3. Click **Test qBittorrent**, then **Save changes**.
+| Client | Address (usually) | Sign-in |
+|---|---|---|
+| **qBittorrent** | `http://<ip>:8080` | Web UI username and password |
+| **Transmission** | `http://<ip>:9091` | username and password, if set |
+| **Deluge** | `http://<ip>:8112` (the Web UI) | Web UI password. The Web UI must be connected to its daemon (Connection Manager). |
+| **SABnzbd** | `http://<ip>:8080` | API key (**Config → General**) |
+| **NZBGet** | `http://<ip>:6789` | ControlUsername and ControlPassword (**Settings → Security**) |
 
-The password is stored like the API keys: privately, and never sent back to the browser. Without qBittorrent, the page still works using Radarr's and Sonarr's own progress.
+Click **Test**, then **Save changes**. Passwords and keys are stored privately and never sent back to the browser. Without a download client, the page still works using Radarr's and Sonarr's own progress.
+
+For Usenet clients, Media Manager also shows when SABnzbd or NZBGet is unpacking or repairing a download.
 
 ### Plex (optional)
 
@@ -298,6 +314,14 @@ Connect Plex to add the **In Plex** step and get told when something is ready to
 3. Click **Test Plex**, then **Save changes**.
 
 After an import, Media Manager looks the movie (by title and year) or the episodes (by show, season and episode) up in Plex every 5 minutes, for up to 3 days. If it isn't there after 30 minutes, the download is flagged; usually Radarr/Sonarr aren't telling Plex to scan (**Settings → Connect** in Radarr/Sonarr).
+
+### Jellyfin or Emby (optional)
+
+Use these instead of Plex, or as well as it. The last step is then called **In Jellyfin** or **In Emby**:
+
+1. Create an API key: in Jellyfin, **Dashboard → API Keys**; in Emby, **Settings → Advanced → API Keys**.
+2. Open **Jellyfin / Emby** in Media Manager's sidebar, enter the address (usually port `8096`) and the key.
+3. Click **Test Jellyfin / Emby**, then **Save changes**.
 
 ## Notifications and health
 
@@ -314,9 +338,9 @@ You're notified when:
 - **VPN Guard stops apps.** This is sent right away as an alert. You're also told when VPN Guard restarts them.
 - **Radarr or Sonarr imports keep failing**, for example because the app is down or its IP changed.
 - **ClamAV can't scan downloads.**
-- **A download is stalled or has an error** in qBittorrent.
+- **A download is stalled or has an error** in your download client.
 - **Indexers are failing** in Prowlarr (with the Prowlarr connection).
-- **Something is ready to watch** in Plex (with the Plex connection; turn off with **Tell me when something is ready to watch**).
+- **Something is ready to watch** in Plex, Jellyfin or Emby (turn off with **Tell me when something is ready to watch**).
 - **Each problem is fixed** ("Resolved: …").
 
 Problems are only reported once they've lasted **15 minutes** (change this under **Notify when a problem lasts**). Brief hiccups that fix themselves don't send anything.
@@ -327,7 +351,8 @@ To send a notification, Media Manager briefly starts a helper container from its
 
 - **Sidebar dots** (checked every minute and after saving):
   - **Folders:** green when the downloads folder is readable, the quarantine folder writable, and both `Movies` and `TV` exist; yellow if `Movies` or `TV` is missing; red if the folders can't be read or written.
-  - **Scanner, Radarr, Sonarr, qBittorrent, Plex, Prowlarr, Pulsarr:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
+  - **Scanner, Radarr, Sonarr:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet.
+  - **Optional services** (download clients, Plex, Jellyfin/Emby, Prowlarr, Pulsarr, Overseerr): green when connected, yellow when set up but not answering, grey when not set up. Hover a dot for the reason.
   - **VPN Guard:** green when protected, yellow while waiting or checking, red when a check failed or apps were stopped.
 - **Top of the Media Manager page:** shows "Everything is working" (green), or the current problem and how long it has lasted (orange). It turns red if VPN Guard has stopped apps.
 - **Docker health check:** Docker marks Media Manager **unhealthy** when a problem has lasted past the notification delay, or when VPN Guard has stopped apps. Recent Unraid versions show this on the Docker page.

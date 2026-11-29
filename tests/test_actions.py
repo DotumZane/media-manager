@@ -178,7 +178,7 @@ class ActionTests(unittest.TestCase):
         self.mm.track_downloads(self.settings(), now=NOW)
         item = self.items()["items"][0]
         self.assertEqual(item["actions"], ["plex_scan"], "imported: no pause or remove")
-        self.assertEqual(self.act("plex_scan"), "Asked Plex to scan 1 library for The Simpsons.")
+        self.assertEqual(self.act("plex_scan"), "Asked Plex to scan for The Simpsons.")
         self.assertEqual(len(plex.find("GET", "/library/sections/2/refresh")), 1)
         self.assertFalse(plex.find("GET", "/library/sections/1/refresh"))
 

@@ -1,3 +1,4 @@
+import base64
 import hmac
 import os
 import secrets
@@ -72,6 +73,20 @@ def default_settings():
         "prowlarr_api_key": os.getenv("PROWLARR_API_KEY", ""),
         "pulsarr_url": os.getenv("PULSARR_URL", ""),
         "pulsarr_api_key": os.getenv("PULSARR_API_KEY", ""),
+        "transmission_url": os.getenv("TRANSMISSION_URL", ""),
+        "transmission_username": os.getenv("TRANSMISSION_USERNAME", ""),
+        "transmission_password": os.getenv("TRANSMISSION_PASSWORD", ""),
+        "deluge_url": os.getenv("DELUGE_URL", ""),
+        "deluge_password": os.getenv("DELUGE_PASSWORD", ""),
+        "sabnzbd_url": os.getenv("SABNZBD_URL", ""),
+        "sabnzbd_api_key": os.getenv("SABNZBD_API_KEY", ""),
+        "nzbget_url": os.getenv("NZBGET_URL", ""),
+        "nzbget_username": os.getenv("NZBGET_USERNAME", ""),
+        "nzbget_password": os.getenv("NZBGET_PASSWORD", ""),
+        "jellyfin_url": os.getenv("JELLYFIN_URL", ""),
+        "jellyfin_api_key": os.getenv("JELLYFIN_API_KEY", ""),
+        "overseerr_url": os.getenv("OVERSEERR_URL", ""),
+        "overseerr_api_key": os.getenv("OVERSEERR_API_KEY", ""),
         "notify_enabled": False,
         "notify_ready": True,
         "notify_after_minutes": "15",
@@ -87,6 +102,7 @@ def normalize_settings(raw):
         "radarr_url", "radarr_api_key", "sonarr_url", "sonarr_api_key",
         "qbittorrent_url", "qbittorrent_username", "qbittorrent_password", "plex_url", "plex_token",
         "prowlarr_url", "prowlarr_api_key", "pulsarr_url", "pulsarr_api_key",
+        "transmission_url", "transmission_username", "transmission_password", "deluge_url", "deluge_password", "sabnzbd_url", "sabnzbd_api_key", "nzbget_url", "nzbget_username", "nzbget_password", "jellyfin_url", "jellyfin_api_key", "overseerr_url", "overseerr_api_key",
         "radarr_import_root", "sonarr_import_root",
     )
     for field in string_fields:
@@ -154,7 +170,10 @@ def normalize_settings(raw):
             raise ValueError(f"{field.replace('_', ' ').capitalize()} is outside the allowed range.")
 
     for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr"), ("qbittorrent_url", "qBittorrent"), ("plex_url", "Plex"),
-                         ("prowlarr_url", "Prowlarr"), ("pulsarr_url", "Pulsarr")):
+                         ("prowlarr_url", "Prowlarr"), ("pulsarr_url", "Pulsarr"),
+                         ("transmission_url", "Transmission"), ("deluge_url", "Deluge"), ("sabnzbd_url", "SABnzbd"),
+                         ("nzbget_url", "NZBGet"), ("jellyfin_url", "Jellyfin/Emby"),
+                         ("overseerr_url", "Overseerr/Jellyseerr")):
         value = settings[field].rstrip("/")
         if value:
             parsed = urlsplit(value)
@@ -368,18 +387,15 @@ db.commit()
 
 
 SECRET_FIELDS = ("radarr_api_key", "sonarr_api_key", "qbittorrent_password", "plex_token",
-                 "prowlarr_api_key", "pulsarr_api_key")
+                 "prowlarr_api_key", "pulsarr_api_key", "transmission_password", "deluge_password",
+                 "sabnzbd_api_key", "nzbget_password", "jellyfin_api_key", "overseerr_api_key")
 
 
 def public_settings():
     with CONFIG_LOCK:
         result = {key: value for key, value in CONFIG.items() if key not in SECRET_FIELDS}
-        result["radarr_api_key_set"] = bool(CONFIG["radarr_api_key"])
-        result["sonarr_api_key_set"] = bool(CONFIG["sonarr_api_key"])
-        result["qbittorrent_password_set"] = bool(CONFIG["qbittorrent_password"])
-        result["plex_token_set"] = bool(CONFIG["plex_token"])
-        result["prowlarr_api_key_set"] = bool(CONFIG["prowlarr_api_key"])
-        result["pulsarr_api_key_set"] = bool(CONFIG["pulsarr_api_key"])
+        for field in SECRET_FIELDS:
+            result[f"{field}_set"] = bool(CONFIG[field])
         return result
 
 
@@ -1596,6 +1612,18 @@ class SetupHandler(BaseHTTPRequestHandler):
                 result = test_prowlarr_connection(candidate)
             elif path == "/api/test/pulsarr":
                 result = test_pulsarr_connection(candidate)
+            elif path == "/api/test/transmission":
+                result = test_transmission_connection(candidate)
+            elif path == "/api/test/deluge":
+                result = test_deluge_connection(candidate)
+            elif path == "/api/test/sabnzbd":
+                result = test_sabnzbd_connection(candidate)
+            elif path == "/api/test/nzbget":
+                result = test_nzbget_connection(candidate)
+            elif path == "/api/test/jellyfin":
+                result = test_jellyfin_connection(candidate)
+            elif path == "/api/test/overseerr":
+                result = test_overseerr_connection(candidate)
             else:
                 self.send_json(404, {"ok": False, "message": "Not found."})
                 return
@@ -2468,6 +2496,365 @@ def qbit_torrents(settings):
     return items if isinstance(items, list) else []
 
 
+# ---- download clients ----
+#
+# Every client returns its downloads in one shape, keyed by the id that
+# Radarr/Sonarr use as the queue's downloadId (the torrent hash, SABnzbd's
+# nzo_id, NZBGet's NZBID). States use qBittorrent's names, so the rest of
+# Media Manager doesn't care which client it is.
+
+def download(id, name, size, progress, speed, eta, state, added=0, completed=0):
+    return {"id": id, "name": name or "", "size": int(size or 0), "progress": progress, "speed": int(speed or 0),
+            "eta": eta, "state": state, "added": int(added or 0), "completed": int(completed or 0)}
+
+
+def basic_auth(username, password):
+    if not username and not password:
+        return {}
+    token = base64.b64encode(f"{username or ''}:{password or ''}".encode("utf-8")).decode("ascii")
+    return {"Authorization": f"Basic {token}"}
+
+
+def post_json(url, body, headers=None, timeout=10):
+    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
+                                     headers={"Content-Type": "application/json", "Accept": "application/json",
+                                              **(headers or {})})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8", "replace") or "null"), response.headers
+
+
+def clock_seconds(text):
+    """'1:02:03' -> 3723."""
+    try:
+        parts = [int(part) for part in str(text).split(":")]
+    except ValueError:
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + part
+    return seconds or None
+
+
+# qBittorrent (sign-in and session handling are above)
+
+def qbit_list(settings):
+    return [download(t.get("hash", ""), t.get("name"), t.get("size"), t.get("progress"), t.get("dlspeed"),
+                     t.get("eta"), t.get("state", ""), t.get("added_on"), t.get("completion_on"))
+            for t in qbit_torrents(settings)]
+
+
+def qbit_control(settings, client_id, action):
+    qbit_toggle(settings, client_id, action)
+
+
+# Transmission
+
+TRANSMISSION_SESSION = {}
+
+
+def transmission_rpc(settings, method, arguments=None):
+    base = settings.get("transmission_url")
+    if not base:
+        raise SetupMissing("Transmission isn't set up yet.")
+    url = base if base.endswith("/rpc") else base + "/transmission/rpc"
+    auth = basic_auth(settings.get("transmission_username"), settings.get("transmission_password"))
+    for attempt in range(2):
+        headers = dict(auth)
+        if TRANSMISSION_SESSION.get(base):
+            headers["X-Transmission-Session-Id"] = TRANSMISSION_SESSION[base]
+        try:
+            data, _ = post_json(url, {"method": method, "arguments": arguments or {}}, headers)
+        except HTTPError as exc:
+            if exc.code == 409 and attempt == 0:
+                # Transmission hands out a session id on the first request.
+                TRANSMISSION_SESSION[base] = exc.headers.get("X-Transmission-Session-Id", "")
+                continue
+            if exc.code == 401:
+                raise RuntimeError("Transmission rejected the username or password.")
+            raise
+        if not isinstance(data, dict) or data.get("result") != "success":
+            raise RuntimeError(f"Transmission said: {(data or {}).get('result', 'no answer')}")
+        return data.get("arguments") or {}
+    raise RuntimeError("Transmission didn't accept the session.")
+
+
+def transmission_state(torrent):
+    done = (torrent.get("percentDone") or 0) >= 1
+    if torrent.get("error"):
+        return "error"
+    status = torrent.get("status")
+    if status == 0:
+        return "stoppedUP" if done else "stoppedDL"
+    if status in (1, 2):
+        return "checkingDL"
+    if status == 3:
+        return "queuedDL"
+    if status == 4:
+        return "stalledDL" if torrent.get("isStalled") else "downloading"
+    return "uploading"
+
+
+def transmission_list(settings):
+    fields = ["hashString", "name", "totalSize", "percentDone", "rateDownload", "eta", "status",
+              "addedDate", "doneDate", "error", "isStalled"]
+    torrents = transmission_rpc(settings, "torrent-get", {"fields": fields}).get("torrents") or []
+    return [download(t.get("hashString", ""), t.get("name"), t.get("totalSize"), t.get("percentDone"),
+                     t.get("rateDownload"), t.get("eta"), transmission_state(t), t.get("addedDate"), t.get("doneDate"))
+            for t in torrents]
+
+
+def transmission_control(settings, client_id, action):
+    transmission_rpc(settings, "torrent-stop" if action == "pause" else "torrent-start", {"ids": [client_id]})
+
+
+def test_transmission_connection(candidate):
+    if not candidate.get("transmission_url"):
+        return {"ok": False, "configured": False, "message": "Enter the Transmission address first."}
+    try:
+        version = transmission_rpc(candidate, "session-get", {"fields": ["version"]}).get("version", "")
+    except Exception as exc:
+        return {"ok": False, "message": f"Transmission: {service_error_text(exc)}"}
+    return {"ok": True, "message": f"Connected to Transmission {version}.".replace(" .", ".")}
+
+
+# Deluge (Web UI JSON-RPC)
+
+DELUGE_SESSION = {}
+
+
+def deluge_call(settings, method, params, cookie):
+    data, headers = post_json(settings["deluge_url"] + "/json", {"method": method, "params": params, "id": 1},
+                              {"Cookie": cookie} if cookie else None)
+    if not isinstance(data, dict):
+        raise RuntimeError("Deluge sent a reply Media Manager doesn't understand.")
+    return data, headers
+
+
+def deluge_login(settings):
+    data, headers = deluge_call(settings, "auth.login", [settings.get("deluge_password", "")], "")
+    if data.get("result") is not True:
+        raise RuntimeError("Deluge rejected the password.")
+    cookie = SimpleCookie()
+    for value in headers.get_all("Set-Cookie") or []:
+        try:
+            cookie.load(value)
+        except Exception:
+            pass
+    session = "; ".join(f"{name}={morsel.value}" for name, morsel in cookie.items())
+    connected, _ = deluge_call(settings, "web.connected", [], session)
+    if connected.get("result") is not True:
+        hosts, _ = deluge_call(settings, "web.get_hosts", [], session)
+        host_list = hosts.get("result") or []
+        if not host_list:
+            raise RuntimeError("Deluge's Web UI has no daemon to connect to. Open the Web UI's Connection Manager.")
+        deluge_call(settings, "web.connect", [host_list[0][0]], session)
+    return session
+
+
+def deluge_rpc(settings, method, params):
+    base = settings.get("deluge_url")
+    if not base:
+        raise SetupMissing("Deluge isn't set up yet.")
+    key = (base, settings.get("deluge_password", ""))
+    for attempt in range(2):
+        if DELUGE_SESSION.get("key") != key or not DELUGE_SESSION.get("cookie"):
+            DELUGE_SESSION.update(key=key, cookie=deluge_login(settings))
+        data, _ = deluge_call(settings, method, params, DELUGE_SESSION["cookie"])
+        error = data.get("error")
+        if error and attempt == 0 and "auth" in str(error.get("message", "")).lower():
+            DELUGE_SESSION["cookie"] = ""  # session expired: sign in again
+            continue
+        if error:
+            raise RuntimeError(f"Deluge: {error.get('message', 'error')}")
+        return data.get("result")
+    raise RuntimeError("Deluge didn't accept the session.")
+
+
+DELUGE_STATES = {"Downloading": "downloading", "Seeding": "uploading", "Paused": "pausedDL", "Checking": "checkingDL",
+                 "Queued": "queuedDL", "Error": "error", "Moving": "moving", "Allocating": "allocating"}
+
+
+def deluge_list(settings):
+    fields = ["name", "total_size", "progress", "download_payload_rate", "eta", "state", "time_added", "completed_time"]
+    torrents = deluge_rpc(settings, "core.get_torrents_status", [{}, fields]) or {}
+    result = []
+    for torrent_id, t in torrents.items():
+        progress = (t.get("progress") or 0) / 100
+        state = DELUGE_STATES.get(t.get("state"), "downloading")
+        if state == "pausedDL" and progress >= 1:
+            state = "pausedUP"
+        if state == "downloading" and not t.get("download_payload_rate"):
+            state = "stalledDL"
+        result.append(download(torrent_id, t.get("name"), t.get("total_size"), progress, t.get("download_payload_rate"),
+                               int(t.get("eta") or 0), state, t.get("time_added"), t.get("completed_time")))
+    return result
+
+
+def deluge_control(settings, client_id, action):
+    verb = "pause" if action == "pause" else "resume"
+    try:
+        deluge_rpc(settings, f"core.{verb}_torrents", [[client_id]])   # Deluge 2
+    except RuntimeError:
+        deluge_rpc(settings, f"core.{verb}_torrent", [[client_id]])    # Deluge 1.3
+
+
+def test_deluge_connection(candidate):
+    if not candidate.get("deluge_url"):
+        return {"ok": False, "configured": False, "message": "Enter the Deluge Web UI address first."}
+    DELUGE_SESSION.clear()
+    try:
+        version = deluge_rpc(candidate, "daemon.info", []) or ""
+    except Exception as exc:
+        DELUGE_SESSION.clear()
+        return {"ok": False, "message": f"Deluge: {service_error_text(exc)}"}
+    return {"ok": True, "message": f"Connected to Deluge {version}.".replace(" .", ".")}
+
+
+# SABnzbd
+
+def sab_api(settings, mode, **params):
+    base, key = settings.get("sabnzbd_url"), settings.get("sabnzbd_api_key")
+    if not base or not key:
+        raise SetupMissing("SABnzbd isn't set up yet.")
+    query = urlencode({"mode": mode, "output": "json", "apikey": key, **params})
+    with urllib.request.urlopen(f"{base}/api?{query}", timeout=10) as response:
+        data = json.loads(response.read().decode("utf-8", "replace") or "{}")
+    if isinstance(data, dict) and data.get("status") is False:
+        error = str(data.get("error") or "error")
+        if "key" in error.lower():
+            raise RuntimeError("SABnzbd rejected the API key.")
+        raise RuntimeError(f"SABnzbd: {error}")
+    return data
+
+
+SAB_QUEUE_STATES = {"Downloading": "downloading", "Paused": "pausedDL", "Queued": "queuedDL", "Fetching": "metaDL",
+                    "Grabbing": "metaDL", "Propagating": "queuedDL", "Checking": "checkingDL"}
+
+
+def sab_list(settings):
+    queue = (sab_api(settings, "queue", limit=200) or {}).get("queue") or {}
+    overall = int(float(queue.get("kbpersec") or 0) * 1024)
+    result = []
+    speed_given = False
+    for slot in queue.get("slots") or []:
+        size = float(slot.get("mb") or 0) * 1024 * 1024
+        left = float(slot.get("mbleft") or 0) * 1024 * 1024
+        state = SAB_QUEUE_STATES.get(slot.get("status"), "downloading")
+        speed = 0
+        if state == "downloading" and not speed_given:
+            speed, speed_given = overall, True   # SABnzbd downloads one at a time
+        result.append(download(slot.get("nzo_id", ""), slot.get("filename"), size,
+                               (1 - left / size) if size else 0, speed, clock_seconds(slot.get("timeleft")), state,
+                               slot.get("time_added")))
+    history = (sab_api(settings, "history", limit=50) or {}).get("history") or {}
+    for slot in history.get("slots") or []:
+        status = slot.get("status") or ""
+        if status == "Completed":
+            state, progress = "uploading", 1
+        elif status == "Failed":
+            state, progress = "error", 0
+        else:  # Verifying, Repairing, Extracting, Moving, Running, Queued
+            state, progress = "postProcessing", 0.99
+        result.append(download(slot.get("nzo_id", ""), slot.get("name"), slot.get("bytes"), progress, 0, None, state,
+                               completed=slot.get("completed") if status == "Completed" else 0))
+    return result
+
+
+def sab_control(settings, client_id, action):
+    sab_api(settings, "queue", name="pause" if action == "pause" else "resume", value=client_id)
+
+
+def test_sabnzbd_connection(candidate):
+    if not candidate.get("sabnzbd_url") or not candidate.get("sabnzbd_api_key"):
+        return {"ok": False, "configured": False, "message": "Enter the SABnzbd address and API key first."}
+    try:
+        version = (sab_api(candidate, "version") or {}).get("version", "")
+        sab_api(candidate, "queue", limit=1)  # checks the key
+    except Exception as exc:
+        return {"ok": False, "message": f"SABnzbd: {service_error_text(exc)}"}
+    return {"ok": True, "message": f"Connected to SABnzbd {version}.".replace(" .", ".")}
+
+
+# NZBGet
+
+def nzbget_rpc(settings, method, params=None):
+    base = settings.get("nzbget_url")
+    if not base:
+        raise SetupMissing("NZBGet isn't set up yet.")
+    try:
+        data, _ = post_json(base + "/jsonrpc", {"method": method, "params": params or [], "id": 1},
+                            basic_auth(settings.get("nzbget_username"), settings.get("nzbget_password")))
+    except HTTPError as exc:
+        if exc.code == 401:
+            raise RuntimeError("NZBGet rejected the username or password.")
+        raise
+    if not isinstance(data, dict) or data.get("error"):
+        raise RuntimeError(f"NZBGet: {((data or {}).get('error') or {}).get('message', 'error')}")
+    return data.get("result")
+
+
+NZBGET_STATES = {"QUEUED": "queuedDL", "PAUSED": "pausedDL", "DOWNLOADING": "downloading", "FETCHING": "metaDL"}
+
+
+def nzbget_list(settings):
+    rate = int((nzbget_rpc(settings, "status") or {}).get("DownloadRate") or 0)
+    result = []
+    for group in nzbget_rpc(settings, "listgroups", [0]) or []:
+        size = float(group.get("FileSizeMB") or 0) * 1024 * 1024
+        left = float(group.get("RemainingSizeMB") or 0) * 1024 * 1024
+        status = group.get("Status") or ""
+        state = NZBGET_STATES.get(status, "postProcessing")
+        progress = (1 - left / size) if size else 0
+        if state == "postProcessing":
+            progress = 0.99
+        speed = rate if state == "downloading" else 0
+        eta = int(left / rate) if state == "downloading" and rate else None
+        result.append(download(str(group.get("NZBID", "")), group.get("NZBName"), size, progress, speed, eta, state))
+    for entry in (nzbget_rpc(settings, "history", [False]) or [])[:50]:
+        status = str(entry.get("Status") or "")
+        ok = status.startswith("SUCCESS")
+        result.append(download(str(entry.get("NZBID", "")), entry.get("Name") or entry.get("NZBName"),
+                               float(entry.get("FileSizeMB") or 0) * 1024 * 1024, 1 if ok else 0, 0, None,
+                               "uploading" if ok else "error", completed=entry.get("HistoryTime") if ok else 0))
+    return result
+
+
+def nzbget_control(settings, client_id, action):
+    command = "GroupPause" if action == "pause" else "GroupResume"
+    nzbget_rpc(settings, "editqueue", [command, "", [int(client_id)]])
+
+
+def test_nzbget_connection(candidate):
+    if not candidate.get("nzbget_url"):
+        return {"ok": False, "configured": False, "message": "Enter the NZBGet address first."}
+    try:
+        version = nzbget_rpc(candidate, "version") or ""
+    except Exception as exc:
+        return {"ok": False, "message": f"NZBGet: {service_error_text(exc)}"}
+    return {"ok": True, "message": f"Connected to NZBGet {version}.".replace(" .", ".")}
+
+
+DOWNLOAD_CLIENTS = [
+    {"name": "qBittorrent", "enabled": lambda s: bool(s.get("qbittorrent_url")), "list": qbit_list,
+     "control": qbit_control},
+    {"name": "Transmission", "enabled": lambda s: bool(s.get("transmission_url")), "list": transmission_list,
+     "control": transmission_control},
+    {"name": "Deluge", "enabled": lambda s: bool(s.get("deluge_url")), "list": deluge_list,
+     "control": deluge_control},
+    {"name": "SABnzbd", "enabled": lambda s: bool(s.get("sabnzbd_url") and s.get("sabnzbd_api_key")),
+     "list": sab_list, "control": sab_control},
+    {"name": "NZBGet", "enabled": lambda s: bool(s.get("nzbget_url")), "list": nzbget_list,
+     "control": nzbget_control},
+]
+
+
+def client_control(settings, client_name, client_id, action):
+    for client in DOWNLOAD_CLIENTS:
+        if client["name"] == client_name:
+            return client["control"](settings, client_id, action)
+    raise ValueError("That download client isn't connected any more.")
+
+
 def arr_queue(app, settings):
     prefix = app.lower()
     base, key = settings[f"{prefix}_url"], settings[f"{prefix}_api_key"]
@@ -2494,6 +2881,7 @@ QBIT_STATES = {
     "checkingUP": ("working", "Checking files"),
     "checkingResumeData": ("working", "Checking files"),
     "moving": ("working", "Moving files"),
+    "postProcessing": ("working", "Unpacking and checking in the download client"),
     "queuedDL": ("waiting", "Queued in qBittorrent"),
     "stalledDL": ("warning", "Stalled: nobody is sending data"),
     "pausedDL": ("warning", "Paused in qBittorrent"),
@@ -2540,6 +2928,7 @@ def new_download(key):
         "indexer": "", "size": 0, "progress": 0.0, "speed": 0, "eta": None,
         "added": 0, "completed": 0, "client": "", "client_state": "", "messages": [],
         "has_torrent": False, "match": {}, "queue_ids": [], "wanted_ids": [],
+        "client_kind": "", "client_id": "",
     }
 
 
@@ -2599,29 +2988,35 @@ def collect_live(settings):
                         if text and text not in item["messages"]:
                             item["messages"].append(text)
 
-    try:
-        torrents = qbit_torrents(settings)
-        sources["qBittorrent"] = {"ok": True}
-    except Exception as exc:
-        torrents = []
-        sources["qBittorrent"] = {"ok": False, "configured": not isinstance(exc, SetupMissing),
-                                  "message": f"qBittorrent: {service_error_text(exc)}"}
-    for torrent in torrents:
-        key = str(torrent.get("hash", "")).lower()
-        item = items.setdefault(key, new_download(key))
-        item["has_torrent"] = True
-        item["release"] = item["release"] or torrent.get("name", "")
-        item["name"] = torrent.get("name", "")
-        item["title"] = item["title"] or torrent.get("name", "")
-        item["size"] = torrent.get("size") or item["size"]
-        item["progress"] = float(torrent.get("progress") or 0)
-        item["speed"] = torrent.get("dlspeed") or 0
-        eta = torrent.get("eta")
-        item["eta"] = eta if isinstance(eta, int) and 0 < eta < 8640000 and item["progress"] < 1 else None
-        item["added"] = torrent.get("added_on") or 0
-        item["completed"] = torrent.get("completion_on") if (torrent.get("completion_on") or 0) > 0 else 0
-        item["client_state"] = torrent.get("state", "")
-        item["client"] = item["client"] or "qBittorrent"
+    configured_clients = [client for client in DOWNLOAD_CLIENTS if client["enabled"](settings)]
+    if not configured_clients:
+        sources["Download client"] = {"ok": False, "configured": False,
+                                      "message": "No download client is connected."}
+    for client in configured_clients:
+        name = client["name"]
+        try:
+            downloads = client["list"](settings)
+            sources[name] = {"ok": True}
+        except Exception as exc:
+            sources[name] = {"ok": False, "message": f"{name}: {service_error_text(exc)}"}
+            continue
+        for download in downloads:
+            key = str(download["id"]).lower()
+            item = items.setdefault(key, new_download(key))
+            item["has_torrent"] = True
+            item["client_kind"], item["client_id"] = name, download["id"]
+            item["release"] = item["release"] or download["name"]
+            item["name"] = download["name"]
+            item["title"] = item["title"] or download["name"]
+            item["size"] = download["size"] or item["size"]
+            item["progress"] = max(0.0, min(1.0, float(download["progress"] or 0)))
+            item["speed"] = download["speed"] or 0
+            eta = download["eta"]
+            item["eta"] = eta if isinstance(eta, int) and 0 < eta < 8640000 and item["progress"] < 1 else None
+            item["added"] = download["added"] or 0
+            item["completed"] = download["completed"] if (download["completed"] or 0) > 0 else 0
+            item["client_state"] = download["state"]
+            item["client"] = item["client"] or name
     return items, sources
 
 
@@ -2670,20 +3065,21 @@ def apply_plex_stage(described, timeline, plex_on, now):
     """Add the In Plex step once a download has been imported."""
     if not plex_on:
         return
+    server = plex_on if isinstance(plex_on, str) else "Plex"
     stages = described["stages"]
     if timeline.get("plex"):
         stages["plex"] = "done"
-        described["level"], described["status"] = "done", "Ready to watch in Plex"
+        described["level"], described["status"] = "done", f"Ready to watch in {server}"
     elif stages.get("imported") == "done":
         imported_at = timeline.get("imported") or now
         if now - imported_at > 30 * 60:
             stages["plex"] = "warning"
             described["level"] = "warning"
-            described["status"] = ("Imported, but not in Plex after 30 minutes. Check that Radarr/Sonarr tell Plex "
-                                   "to scan (Settings → Connect), or scan the library in Plex.")
+            described["status"] = (f"Imported, but not in {server} after 30 minutes. Check that Radarr/Sonarr tell "
+                                   f"{server} to scan (Settings → Connect), or click Scan {server}.")
         else:
             stages["plex"] = "current"
-            described["level"], described["status"] = "waiting", "Imported, waiting for Plex to add it"
+            described["level"], described["status"] = "waiting", f"Imported, waiting for {server} to add it"
     elif stages.get("checked") == "skip":
         stages["plex"] = "skip"
     else:
@@ -2798,7 +3194,7 @@ def build_downloads(settings, include_all=False, now=None, with_requests=False):
     items, sources = collect_live(settings)
     results = media_manager_results()
     history = load_history()
-    plex_on = plex_enabled(settings)
+    plex_on = media_name(settings)
     output, matches = [], {}
     for key, item in items.items():
         mm = match_result(results, (item["name"], item["release"]))
@@ -2814,9 +3210,7 @@ def build_downloads(settings, include_all=False, now=None, with_requests=False):
             output.append(described)
             matches[key] = hist.get("match_info")
 
-    pulsarr_items, pulsarr_error = pulsarr_requests(settings, now)
-    if pulsarr_enabled(settings):
-        sources["Pulsarr"] = {"ok": not pulsarr_error, **({"message": pulsarr_error} if pulsarr_error else {})}
+    pulsarr_items = request_service_items(settings, now, sources)
     attach_requesters(output, matches, pulsarr_items)
 
     if not include_all:
@@ -2824,8 +3218,8 @@ def build_downloads(settings, include_all=False, now=None, with_requests=False):
     rank = {"error": 0, "warning": 1, "working": 2, "waiting": 3, "done": 4}
     output.sort(key=lambda d: (rank.get(d["level"], 5), -(d["finished_at"] or d["added"] or 0)))
     if plex_on:
-        sources["Plex"] = {"ok": True}
-    result = {"items": output, "sources": sources}
+        sources[plex_on] = {"ok": True}
+    result = {"items": output, "sources": sources, "media_server": plex_on}
     if with_requests:
         result["requests"], extra = build_requests(settings, items, pulsarr_items, now)
         sources.update(extra)
@@ -2851,7 +3245,7 @@ def track_downloads(settings, now=None):
         return
     results = media_manager_results()
     history = load_history()
-    plex_on = plex_enabled(settings)
+    plex_on = media_name(settings)
     stalled_now = set()
 
     for key, item in items.items():
@@ -2896,6 +3290,7 @@ def track_downloads(settings, now=None):
 
 
 def check_plex_for_imports(settings, history, now):
+    server = media_name(settings)
     for hist in history.values():
         imported_at = hist.get("imported_at")
         if not imported_at or hist.get("plex_at") or now - imported_at > PLEX_GIVE_UP_SECONDS:
@@ -2903,22 +3298,22 @@ def check_plex_for_imports(settings, history, now):
         if not hist.get("match_info") or now - (hist.get("plex_checked_at") or 0) < PLEX_CHECK_SECONDS:
             continue
         try:
-            found = plex_has(settings, hist["match_info"])
+            found = media_has(settings, hist["match_info"])
         except Exception:
             found = False
         hist["plex_checked_at"] = now
         if found:
             hist["plex_at"] = now
-            hist["level"], hist["status"] = "done", "Ready to watch in Plex"
+            hist["level"], hist["status"] = "done", f"Ready to watch in {server}"
             episodes = hist.get("episodes") or []
             what = hist.get("title") or "A download"
             if episodes:
                 what += f" ({episodes[0]})" if len(episodes) == 1 else f" ({len(episodes)} episodes)"
-            log(f"PLEX: {what} is ready to watch.")
+            log(f"READY: {what} is ready to watch in {server}.")
             with CONFIG_LOCK:
                 ready_on = CONFIG.get("notify_ready", True)
             if ready_on:
-                notify("Ready to watch", f"{what} is now in Plex.", "normal")
+                notify("Ready to watch", f"{what} is now in {server}.", "normal")
         save_history(hist)
 
 
@@ -3006,6 +3401,129 @@ def plex_has(settings, match):
                 return True
         return False
     return False
+
+
+# ---- Jellyfin / Emby ----
+
+JELLYFIN_PRODUCT = {}
+
+
+def jellyfin_enabled(settings):
+    return bool(settings.get("jellyfin_url") and settings.get("jellyfin_api_key"))
+
+
+def jellyfin_get(settings, path, method="GET"):
+    request = urllib.request.Request(
+        settings["jellyfin_url"] + path, method=method, data=b"" if method == "POST" else None,
+        headers={"X-Emby-Token": settings["jellyfin_api_key"], "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = response.read().decode("utf-8", "replace")
+    return json.loads(body) if body.strip() else {}
+
+
+def jellyfin_product(settings):
+    """'Jellyfin' or 'Emby' (they share an API)."""
+    base = settings.get("jellyfin_url", "")
+    if base not in JELLYFIN_PRODUCT:
+        try:
+            info = jellyfin_get(settings, "/System/Info/Public")
+        except Exception:
+            return "Jellyfin"
+        product = str((info or {}).get("ProductName") or "")
+        JELLYFIN_PRODUCT[base] = "Jellyfin" if "jellyfin" in product.lower() else "Emby"
+    return JELLYFIN_PRODUCT[base]
+
+
+def test_jellyfin_connection(candidate):
+    if not jellyfin_enabled(candidate):
+        return {"ok": False, "configured": False, "message": "Enter the Jellyfin/Emby address and API key first."}
+    try:
+        info = jellyfin_get(candidate, "/System/Info")
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"ok": False, "message": "Jellyfin/Emby rejected the API key."}
+        return {"ok": False, "message": f"Jellyfin/Emby answered with HTTP {exc.code}."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Jellyfin/Emby: {import_error_text(exc)}"}
+    JELLYFIN_PRODUCT.pop(candidate["jellyfin_url"], None)
+    product = jellyfin_product(candidate)
+    version = (info or {}).get("Version") or ""
+    server = (info or {}).get("ServerName") or ""
+    return {"ok": True, "message": f"Connected to {product} {version}".strip() + (f" ({server})." if server else ".")}
+
+
+def jellyfin_items(settings, title, kind):
+    query = urlencode({"searchTerm": title, "IncludeItemTypes": kind, "Recursive": "true",
+                       "Fields": "ProductionYear", "Limit": "25"})
+    return (jellyfin_get(settings, f"/Items?{query}") or {}).get("Items") or []
+
+
+def jellyfin_has(settings, match):
+    if match.get("kind") == "movie":
+        wanted, year = simple_title(match["title"]), match.get("year")
+        for item in jellyfin_items(settings, match["title"], "Movie"):
+            if simple_title(item.get("Name", "")) != wanted:
+                continue
+            found_year = item.get("ProductionYear")
+            if not year or not found_year or abs(int(found_year) - int(year)) <= 1:
+                return True
+        return False
+    if match.get("kind") == "episodes":
+        wanted = simple_title(match["show"])
+        needed = {(s, e) for s, e in match.get("episodes", []) if isinstance(s, int) and isinstance(e, int)}
+        if not needed:
+            return False
+        for show in jellyfin_items(settings, match["show"], "Series"):
+            if simple_title(show.get("Name", "")) != wanted or not show.get("Id"):
+                continue
+            episodes = (jellyfin_get(settings, f"/Shows/{quote(str(show['Id']))}/Episodes") or {}).get("Items") or []
+            have = {(ep.get("ParentIndexNumber"), ep.get("IndexNumber")) for ep in episodes}
+            if needed <= have:
+                return True
+        return False
+    return False
+
+
+# ---- whichever media server is connected ----
+
+def media_servers(settings):
+    servers = []
+    if plex_enabled(settings):
+        servers.append("Plex")
+    if jellyfin_enabled(settings):
+        servers.append(jellyfin_product(settings))
+    return servers
+
+
+def media_name(settings):
+    """The name shown on the last step: 'Plex', 'Jellyfin', 'Emby', or '' if none."""
+    servers = media_servers(settings)
+    return servers[0] if servers else ""
+
+
+def media_has(settings, match):
+    for name in media_servers(settings):
+        try:
+            if (plex_has if name == "Plex" else jellyfin_has)(settings, match):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def media_scan(settings, app):
+    """Ask each connected media server to scan; returns what was asked."""
+    asked = []
+    if plex_enabled(settings):
+        plex_scan(settings, app)
+        asked.append("Plex")
+    if jellyfin_enabled(settings):
+        jellyfin_get(settings, "/Library/Refresh", method="POST")
+        asked.append(jellyfin_product(settings))
+    if not asked:
+        raise SetupMissing("No media server is set up.")
+    return asked
 
 
 # ---- shared helpers for Prowlarr, Pulsarr and the "wanted" lists ----
@@ -3250,6 +3768,124 @@ def test_pulsarr_connection(candidate):
     return {"ok": True, "message": f"Connected to Pulsarr ({count} recent request{'s' if count != 1 else ''})."}
 
 
+# ---- Overseerr / Jellyseerr ----
+
+OVERSEERR_LOCK = threading.Lock()
+OVERSEERR_STATE = {"key": None, "at": 0, "items": [], "error": ""}
+OVERSEERR_TITLES = {}
+OVERSEERR_TITLE_LOOKUPS = 20   # new titles looked up per refresh, at most
+
+
+def overseerr_enabled(settings):
+    return bool(settings.get("overseerr_url") and settings.get("overseerr_api_key"))
+
+
+def overseerr_get(settings, path):
+    return service_json(settings["overseerr_url"], "/api/v1" + path, settings["overseerr_api_key"])
+
+
+def overseerr_user(user):
+    for field in ("username", "plexUsername", "jellyfinUsername", "displayName"):
+        value = str((user or {}).get(field) or "").strip()
+        if value and "@" not in value:   # never show an email address
+            return value
+    return ""
+
+
+def overseerr_recent(settings):
+    data = overseerr_get(settings, "/request?take=50&skip=0&sort=added&filter=all")
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise ValueError("Overseerr/Jellyseerr sent a reply Media Manager doesn't understand.")
+    requests, lookups = [], 0
+    for request in results:
+        media = request.get("media") or {}
+        kind = "movie" if (media.get("mediaType") or request.get("type")) == "movie" else "show"
+        tmdb_id = media.get("tmdbId")
+        if not isinstance(tmdb_id, int) or request.get("status") == 3:   # 3 = declined
+            continue
+        cache_key = (settings["overseerr_url"], kind, tmdb_id)
+        if cache_key not in OVERSEERR_TITLES:
+            if lookups >= OVERSEERR_TITLE_LOOKUPS:
+                continue
+            lookups += 1
+            try:
+                details = overseerr_get(settings, f"/{'movie' if kind == 'movie' else 'tv'}/{tmdb_id}") or {}
+            except Exception:
+                continue
+            OVERSEERR_TITLES[cache_key] = str(details.get("title") or details.get("name") or "").strip()
+        title = OVERSEERR_TITLES[cache_key]
+        if not title:
+            continue
+        if request.get("status") == 1:
+            status = "pending_approval"
+        elif media.get("status") == 5:
+            status = "notified"       # available
+        elif media.get("status") == 4:
+            status = "grabbed"        # partly available
+        else:
+            status = "requested"
+        created = iso_seconds(request.get("createdAt"))
+        requests.append({"title": plain_title(title), "kind": kind, "user": overseerr_user(request.get("requestedBy")),
+                         "status": status, "requested_at": created, "created_at": created})
+    return requests
+
+
+def overseerr_requests(settings, now=None, use_cache=True):
+    if not overseerr_enabled(settings):
+        return [], ""
+    now = time.time() if now is None else now
+    key = (settings["overseerr_url"], settings["overseerr_api_key"])
+    with OVERSEERR_LOCK:
+        if use_cache and OVERSEERR_STATE["key"] == key and now - OVERSEERR_STATE["at"] < PULSARR_CACHE_SECONDS:
+            return list(OVERSEERR_STATE["items"]), OVERSEERR_STATE["error"]
+    try:
+        items, error = overseerr_recent(settings), ""
+    except Exception as exc:
+        items, error = [], f"Overseerr/Jellyseerr: {service_error_text(exc)}"
+    with OVERSEERR_LOCK:
+        OVERSEERR_STATE.update(key=key, at=now, items=items, error=error)
+    return list(items), error
+
+
+def test_overseerr_connection(candidate):
+    if not overseerr_enabled(candidate):
+        return {"ok": False, "configured": False, "message": "Enter the Overseerr/Jellyseerr address and API key first."}
+    try:
+        status = overseerr_get(candidate, "/status") or {}
+        page = overseerr_get(candidate, "/request?take=1") or {}
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"ok": False, "message": "Overseerr/Jellyseerr rejected the API key."}
+        return {"ok": False, "message": f"Overseerr/Jellyseerr answered with HTTP {exc.code}. Check the address."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Overseerr/Jellyseerr: {import_error_text(exc)}"}
+    total = (page.get("pageInfo") or {}).get("results")
+    version = status.get("version") if isinstance(status, dict) else ""
+    message = f"Connected{' (version ' + version + ')' if version else ''}"
+    if isinstance(total, int):
+        message += f", {total} request{'s' if total != 1 else ''}"
+    return {"ok": True, "message": message + "."}
+
+
+REQUEST_SERVICES = (
+    ("Pulsarr", pulsarr_enabled, pulsarr_requests),
+    ("Overseerr/Jellyseerr", overseerr_enabled, overseerr_requests),
+)
+
+
+def request_service_items(settings, now, sources):
+    """Requests from every connected request app, plus a source entry for each."""
+    items = []
+    for name, enabled, fetch in REQUEST_SERVICES:
+        if not enabled(settings):
+            continue
+        found, error = fetch(settings, now)
+        sources[name] = {"ok": not error, **({"message": error} if error else {})}
+        items += found
+    return items
+
+
 # ---- requested but not downloading yet ----
 
 WANTED_CACHE_SECONDS = 5 * 60
@@ -3446,8 +4082,9 @@ def build_dashboard(settings, now=None):
             indexers = {"total": state["total"], "failing": state["failing"]}
     data["indexers"] = indexers
     data["problems"] = health_problems()
-    data["plex"] = plex_enabled(settings)
-    data["requests_on"] = bool(settings.get("radarr_url") or settings.get("sonarr_url") or pulsarr_enabled(settings))
+    data["plex"] = bool(media_name(settings))
+    data["requests_on"] = bool(settings.get("radarr_url") or settings.get("sonarr_url")
+                               or any(enabled(settings) for _, enabled, _ in REQUEST_SERVICES))
     return data
 
 
@@ -3466,7 +4103,7 @@ RETRYABLE_IMPORTS = ("PENDING", "QUEUED", "RETRY", "BLOCKED")
 def download_actions(described, item, mm, settings):
     stages = described["stages"]
     actions = []
-    if item and item["has_torrent"] and settings.get("qbittorrent_url") and stages.get("downloading") != "done":
+    if item and item["client_kind"] and stages.get("downloading") != "done":
         actions.append("resume" if item["client_state"] in PAUSED_STATES else "pause")
     if item and item["queue_ids"] and item["app"] and stages.get("imported") != "done":
         actions += ["remove_retry", "remove"]
@@ -3482,7 +4119,8 @@ def register_download(described, item, mm, settings):
     target = {
         "title": described["title"] or described["release"] or "this download",
         "actions": described["actions"], "app": described["app"],
-        "hash": item["key"] if item and item["has_torrent"] else "",
+        "client_kind": item["client_kind"] if item else "",
+        "client_id": item["client_id"] if item else "",
         "queue_ids": list(item["queue_ids"]) if item else [],
         "signature": (mm or {}).get("signature") or "",
         "history_key": described["key"],
@@ -3578,8 +4216,8 @@ def run_action(settings, action, key):
     title, app = target["title"], target["app"]
 
     if action in ("pause", "resume"):
-        qbit_toggle(settings, target["hash"], action)
-        message = f"{'Paused' if action == 'pause' else 'Resumed'} {title} in qBittorrent."
+        client_control(settings, target["client_kind"], target["client_id"], action)
+        message = f"{'Paused' if action == 'pause' else 'Resumed'} {title} in {target['client_kind']}."
     elif action == "remove_retry":
         arr_remove(settings, app, target["queue_ids"], search_again=True)
         message = f"Removed {title} and blocked that release. {app} is searching for another one."
@@ -3595,13 +4233,13 @@ def run_action(settings, action, key):
             db.commit()
         message = f"Retrying the import of {title} on the next check."
     elif action == "plex_scan":
-        count = plex_scan(settings, app)
+        asked = media_scan(settings, app)
         history = load_history().get(target["history_key"])
         if history:
             # Look for it again about a minute from now.
             history["plex_checked_at"] = time.time() - PLEX_CHECK_SECONDS + 60
             save_history(history)
-        message = f"Asked Plex to scan {count} librar{'y' if count == 1 else 'ies'} for {title}."
+        message = f"Asked {' and '.join(asked)} to scan for {title}."
     else:
         raise ValueError("Unknown action.")
     with ACTION_LOCK:

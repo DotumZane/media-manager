@@ -41,21 +41,47 @@
             <span class="nav-icon integration-icon sonarr-icon">S</span><span class="nav-label">Sonarr</span>
             <span class="nav-status" id="sonarr-nav-status" aria-label="Sonarr not checked yet"></span>
           </button>
-          <button class="nav-item" type="button" data-page-target="qbittorrent" aria-current="false">
-            <span class="nav-icon integration-icon qbit-icon">Q</span><span class="nav-label">qBittorrent</span>
-            <span class="nav-status" id="qbittorrent-nav-status" aria-label="qBittorrent not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="plex" aria-current="false">
-            <span class="nav-icon integration-icon plex-icon">P</span><span class="nav-label">Plex</span>
-            <span class="nav-status" id="plex-nav-status" aria-label="Plex not checked yet"></span>
-          </button>
           <button class="nav-item" type="button" data-page-target="prowlarr" aria-current="false">
             <span class="nav-icon integration-icon prowlarr-icon">P</span><span class="nav-label">Prowlarr</span>
             <span class="nav-status" id="prowlarr-nav-status" aria-label="Prowlarr not checked yet"></span>
           </button>
+          <div class="nav-caption nav-caption-sub">DOWNLOAD CLIENTS</div>
+          <button class="nav-item" type="button" data-page-target="qbittorrent" aria-current="false">
+            <span class="nav-icon integration-icon qbit-icon">Q</span><span class="nav-label">qBittorrent</span>
+            <span class="nav-status" id="qbittorrent-nav-status" aria-label="qBittorrent not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="transmission" aria-current="false">
+            <span class="nav-icon integration-icon transmission-icon">T</span><span class="nav-label">Transmission</span>
+            <span class="nav-status" id="transmission-nav-status" aria-label="Transmission not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="deluge" aria-current="false">
+            <span class="nav-icon integration-icon deluge-icon">D</span><span class="nav-label">Deluge</span>
+            <span class="nav-status" id="deluge-nav-status" aria-label="Deluge not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="sabnzbd" aria-current="false">
+            <span class="nav-icon integration-icon sabnzbd-icon">Z</span><span class="nav-label">SABnzbd</span>
+            <span class="nav-status" id="sabnzbd-nav-status" aria-label="SABnzbd not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="nzbget" aria-current="false">
+            <span class="nav-icon integration-icon nzbget-icon">G</span><span class="nav-label">NZBGet</span>
+            <span class="nav-status" id="nzbget-nav-status" aria-label="NZBGet not checked yet"></span>
+          </button>
+          <div class="nav-caption nav-caption-sub">MEDIA &amp; REQUESTS</div>
+          <button class="nav-item" type="button" data-page-target="plex" aria-current="false">
+            <span class="nav-icon integration-icon plex-icon">P</span><span class="nav-label">Plex</span>
+            <span class="nav-status" id="plex-nav-status" aria-label="Plex not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="jellyfin" aria-current="false">
+            <span class="nav-icon integration-icon jellyfin-icon">J</span><span class="nav-label">Jellyfin / Emby</span>
+            <span class="nav-status" id="jellyfin-nav-status" aria-label="Jellyfin / Emby not checked yet"></span>
+          </button>
           <button class="nav-item" type="button" data-page-target="pulsarr" aria-current="false">
             <span class="nav-icon integration-icon pulsarr-icon">W</span><span class="nav-label">Pulsarr</span>
             <span class="nav-status" id="pulsarr-nav-status" aria-label="Pulsarr not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="overseerr" aria-current="false">
+            <span class="nav-icon integration-icon overseerr-icon">O</span><span class="nav-label">Overseerr</span>
+            <span class="nav-status" id="overseerr-nav-status" aria-label="Overseerr not checked yet"></span>
           </button>
           <div class="nav-caption nav-caption-sub">MONITORING</div>
           <button class="nav-item" type="button" data-page-target="downloads" aria-current="false">
@@ -485,6 +511,190 @@
               </div>
             </section>
 
+            <section class="settings-page" data-settings-page="transmission" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon transmission-icon" aria-hidden="true">T</div>
+                  <div><h2>Transmission</h2><p>Live progress, speed, stalled torrents and Pause/Resume for Transmission. Optional.</p></div>
+                  <span class="saved-pill" id="transmission-key-state">No password saved</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field wide">
+                    <span>Transmission address</span>
+                    <input name="transmission_url" type="url" placeholder="http://10.99.1.201:9091" />
+                    <small>The Web UI address. Media Manager adds /transmission/rpc itself.</small>
+                  </label>
+                  <label class="field">
+                    <span>Username</span>
+                    <input name="transmission_username" type="text" autocomplete="off" placeholder="" />
+                    <small>Leave blank if Transmission doesn't ask for one.</small>
+                  </label>
+                  <label class="field">
+                    <span>Password</span>
+                    <input name="transmission_password" type="password" autocomplete="new-password" placeholder="Transmission password" />
+                    <small>Saved passwords are private. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="transmission-clear-wrap" hidden><input name="clear_transmission_password" type="checkbox" /> Remove the saved Transmission password</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="transmission">Test Transmission</button>
+                    <span class="test-result" id="result-transmission" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-page" data-settings-page="deluge" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon deluge-icon" aria-hidden="true">D</div>
+                  <div><h2>Deluge</h2><p>Live progress, speed, stalled torrents and Pause/Resume for Deluge, through its Web UI. Optional.</p></div>
+                  <span class="saved-pill" id="deluge-key-state">No password saved</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Deluge Web UI address</span>
+                    <input name="deluge_url" type="url" placeholder="http://10.99.1.201:8112" />
+                    <small>The address you open Deluge's Web UI at.</small>
+                  </label>
+                  <label class="field">
+                    <span>Web UI password</span>
+                    <input name="deluge_password" type="password" autocomplete="new-password" placeholder="Deluge Web UI password" />
+                    <small>The password you sign in to the Web UI with. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="deluge-clear-wrap" hidden><input name="clear_deluge_password" type="checkbox" /> Remove the saved Deluge password</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="deluge">Test Deluge</button>
+                    <span class="test-result" id="result-deluge" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-page" data-settings-page="sabnzbd" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon sabnzbd-icon" aria-hidden="true">Z</div>
+                  <div><h2>SABnzbd</h2><p>Live progress, speed, unpacking and Pause/Resume for Usenet downloads in SABnzbd. Optional.</p></div>
+                  <span class="saved-pill" id="sabnzbd-key-state">Key not set</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>SABnzbd address</span>
+                    <input name="sabnzbd_url" type="url" placeholder="http://10.99.1.201:8080" />
+                    <small>The address you open SABnzbd at.</small>
+                  </label>
+                  <label class="field">
+                    <span>API key</span>
+                    <input name="sabnzbd_api_key" type="password" autocomplete="new-password" placeholder="Paste the SABnzbd API key" />
+                    <small>In SABnzbd: Config → General → API Key. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="sabnzbd-clear-wrap" hidden><input name="clear_sabnzbd_api_key" type="checkbox" /> Remove the saved SABnzbd API key</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="sabnzbd">Test SABnzbd</button>
+                    <span class="test-result" id="result-sabnzbd" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-page" data-settings-page="nzbget" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon nzbget-icon" aria-hidden="true">G</div>
+                  <div><h2>NZBGet</h2><p>Live progress, speed, unpacking and Pause/Resume for Usenet downloads in NZBGet. Optional.</p></div>
+                  <span class="saved-pill" id="nzbget-key-state">No password saved</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field wide">
+                    <span>NZBGet address</span>
+                    <input name="nzbget_url" type="url" placeholder="http://10.99.1.201:6789" />
+                    <small>The address you open NZBGet at.</small>
+                  </label>
+                  <label class="field">
+                    <span>Username</span>
+                    <input name="nzbget_username" type="text" autocomplete="off" placeholder="nzbget" />
+                    <small>NZBGet's ControlUsername (Settings → Security).</small>
+                  </label>
+                  <label class="field">
+                    <span>Password</span>
+                    <input name="nzbget_password" type="password" autocomplete="new-password" placeholder="NZBGet password" />
+                    <small>NZBGet's ControlPassword. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="nzbget-clear-wrap" hidden><input name="clear_nzbget_password" type="checkbox" /> Remove the saved NZBGet password</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="nzbget">Test NZBGet</button>
+                    <span class="test-result" id="result-nzbget" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-page" data-settings-page="jellyfin" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon jellyfin-icon" aria-hidden="true">J</div>
+                  <div><h2>Jellyfin / Emby</h2><p>Adds an In Jellyfin (or In Emby) step, Ready to watch notifications and a Scan button. Use this instead of, or as well as, Plex. Optional.</p></div>
+                  <span class="saved-pill" id="jellyfin-key-state">Key not set</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Server address</span>
+                    <input name="jellyfin_url" type="url" placeholder="http://10.68.1.99:8096" />
+                    <small>Jellyfin and Emby usually run on port 8096.</small>
+                  </label>
+                  <label class="field">
+                    <span>API key</span>
+                    <input name="jellyfin_api_key" type="password" autocomplete="new-password" placeholder="Paste an API key" />
+                    <small>Jellyfin: Dashboard → API Keys. Emby: Settings → Advanced → API Keys. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="jellyfin-clear-wrap" hidden><input name="clear_jellyfin_api_key" type="checkbox" /> Remove the saved Jellyfin/Emby API key</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="jellyfin">Test Jellyfin / Emby</button>
+                    <span class="test-result" id="result-jellyfin" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-page" data-settings-page="overseerr" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon overseerr-icon" aria-hidden="true">O</div>
+                  <div><h2>Overseerr / Jellyseerr</h2><p>Shows who asked for each title, and requests that are waiting for approval or haven't been found yet. Works with Overseerr and Jellyseerr. Optional.</p></div>
+                  <span class="saved-pill" id="overseerr-key-state">Key not set</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Address</span>
+                    <input name="overseerr_url" type="url" placeholder="http://10.99.1.208:5055" />
+                    <small>Overseerr and Jellyseerr run on port 5055.</small>
+                  </label>
+                  <label class="field">
+                    <span>API key</span>
+                    <input name="overseerr_api_key" type="password" autocomplete="new-password" placeholder="Paste the API key" />
+                    <small>Settings → General → API Key. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="overseerr-clear-wrap" hidden><input name="clear_overseerr_api_key" type="checkbox" /> Remove the saved API key</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="overseerr">Test Overseerr / Jellyseerr</button>
+                    <span class="test-result" id="result-overseerr" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <section class="settings-page" data-settings-page="notifications" hidden>
               <div class="settings-card">
                 <div class="card-heading">
@@ -508,7 +718,8 @@
                       <li>VPN Guard stops apps (right away) or restarts them</li>
                       <li>Radarr or Sonarr imports keep failing, or they won't import something</li>
                       <li>ClamAV can't scan downloads</li>
-                      <li>A download is stalled or has an error in qBittorrent</li>
+                      <li>A download is stalled or has an error in your download client</li>
+                      <li>Prowlarr's indexers are failing</li>
                       <li>…and again when each problem is fixed</li>
                     </ul>
                   </div>
@@ -516,7 +727,7 @@
                 <label class="toggle-field notify-ready">
                   <input name="notify_ready" type="checkbox" />
                   <span class="toggle-track" aria-hidden="true"></span>
-                  <span><strong>Tell me when something is ready to watch</strong><small>Sends a notification when a new movie or episode shows up in Plex. Needs the Plex connection.</small></span>
+                  <span><strong>Tell me when something is ready to watch</strong><small>Sends a notification when a new movie or episode shows up in Plex, Jellyfin or Emby. Needs one of those connected.</small></span>
                 </label>
                 <div class="card-actions">
                   <div class="action-group">

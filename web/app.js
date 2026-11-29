@@ -22,6 +22,26 @@ const settingNames = [
   "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
   "notify_after_minutes", "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
   "plex_url", "plex_token", "prowlarr_url", "prowlarr_api_key", "pulsarr_url", "pulsarr_api_key",
+  "transmission_url", "transmission_username", "transmission_password", "deluge_url", "deluge_password",
+  "sabnzbd_url", "sabnzbd_api_key", "nzbget_url", "nzbget_username", "nzbget_password",
+  "jellyfin_url", "jellyfin_api_key", "overseerr_url", "overseerr_api_key",
+];
+
+// Saved passwords, keys and tokens: never sent back to the page, only "saved or not".
+const PASSWORD_LABELS = ["Password saved", "No password saved"];
+const SECRETS = [
+  ["Radarr", "radarr_api_key"],
+  ["Sonarr", "sonarr_api_key"],
+  ["qBittorrent", "qbittorrent_password", PASSWORD_LABELS],
+  ["Plex", "plex_token", ["Token saved", "No token saved"]],
+  ["Prowlarr", "prowlarr_api_key"],
+  ["Pulsarr", "pulsarr_api_key"],
+  ["Transmission", "transmission_password", PASSWORD_LABELS],
+  ["Deluge", "deluge_password", PASSWORD_LABELS],
+  ["SABnzbd", "sabnzbd_api_key"],
+  ["NZBGet", "nzbget_password", PASSWORD_LABELS],
+  ["Jellyfin", "jellyfin_api_key"],
+  ["Overseerr", "overseerr_api_key"],
 ];
 
 const pages = {
@@ -36,9 +56,39 @@ const pages = {
     description: "Connect Prowlarr to be warned when indexers stop working.",
   },
   pulsarr: {
-    kicker: "INTEGRATIONS / PULSARR",
+    kicker: "MEDIA & REQUESTS / PULSARR",
     title: "Pulsarr",
     description: "Connect Pulsarr to see who requested each title and what hasn't been found yet.",
+  },
+  transmission: {
+    kicker: "DOWNLOAD CLIENTS / TRANSMISSION",
+    title: "Transmission",
+    description: "Connect Transmission so its downloads can be followed and paused.",
+  },
+  deluge: {
+    kicker: "DOWNLOAD CLIENTS / DELUGE",
+    title: "Deluge",
+    description: "Connect Deluge's Web UI so its downloads can be followed and paused.",
+  },
+  sabnzbd: {
+    kicker: "DOWNLOAD CLIENTS / SABNZBD",
+    title: "SABnzbd",
+    description: "Connect SABnzbd so Usenet downloads can be followed and paused.",
+  },
+  nzbget: {
+    kicker: "DOWNLOAD CLIENTS / NZBGET",
+    title: "NZBGet",
+    description: "Connect NZBGet so Usenet downloads can be followed and paused.",
+  },
+  jellyfin: {
+    kicker: "MEDIA & REQUESTS / JELLYFIN · EMBY",
+    title: "Jellyfin / Emby",
+    description: "Connect Jellyfin or Emby to see when downloads are ready to watch.",
+  },
+  overseerr: {
+    kicker: "MEDIA & REQUESTS / OVERSEERR · JELLYSEERR",
+    title: "Overseerr / Jellyseerr",
+    description: "Connect Overseerr or Jellyseerr to see who requested each title.",
   },
   folders: {
     kicker: "CONFIGURATION / FOLDERS",
@@ -61,12 +111,12 @@ const pages = {
     description: "Connect TV episode imports and choose the folder Sonarr uses for staged files.",
   },
   plex: {
-    kicker: "INTEGRATIONS / PLEX",
+    kicker: "MEDIA & REQUESTS / PLEX",
     title: "Plex",
     description: "Connect Plex to see when downloads are ready to watch.",
   },
   qbittorrent: {
-    kicker: "INTEGRATIONS / QBITTORRENT",
+    kicker: "DOWNLOAD CLIENTS / QBITTORRENT",
     title: "qBittorrent",
     description: "Connect qBittorrent so downloads can be followed live.",
   },
@@ -104,12 +154,7 @@ function formSettings() {
     document.querySelectorAll("[data-vpn-shutdown-container]:checked"),
     (input) => input.value,
   );
-  values.clear_radarr_api_key = form.elements.clear_radarr_api_key.checked;
-  values.clear_sonarr_api_key = form.elements.clear_sonarr_api_key.checked;
-  values.clear_qbittorrent_password = form.elements.clear_qbittorrent_password.checked;
-  values.clear_plex_token = form.elements.clear_plex_token.checked;
-  values.clear_prowlarr_api_key = form.elements.clear_prowlarr_api_key.checked;
-  values.clear_pulsarr_api_key = form.elements.clear_pulsarr_api_key.checked;
+  for (const [, field] of SECRETS) values["clear_" + field] = form.elements["clear_" + field].checked;
   values.notify_ready = form.elements.notify_ready.checked;
   return values;
 }
@@ -633,7 +678,7 @@ form.addEventListener("change", (event) => {
 
 function fillSettings(settings) {
   for (const name of settingNames) {
-    if (name.endsWith("_api_key")) continue;
+    if (SECRETS.some(([, field]) => field === name)) continue;
     if (settings[name] !== undefined) form.elements[name].value = settings[name];
   }
   form.elements.vpn_enabled.checked = Boolean(settings.vpn_enabled);
@@ -642,12 +687,7 @@ function fillSettings(settings) {
   form.elements.notify_ready.checked = settings.notify_ready !== false;
   vpnConfigCheckContainer = settings.vpn_check_container || "";
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
-  setKeyState("Radarr", settings.radarr_api_key_set);
-  setKeyState("Sonarr", settings.sonarr_api_key_set);
-  setKeyState("qBittorrent", settings.qbittorrent_password_set, ["Password saved", "No password saved"]);
-  setKeyState("Plex", settings.plex_token_set, ["Token saved", "No token saved"]);
-  setKeyState("Prowlarr", settings.prowlarr_api_key_set);
-  setKeyState("Pulsarr", settings.pulsarr_api_key_set);
+  for (const [service, field, labels] of SECRETS) setKeyState(service, settings[field + "_set"], labels);
 }
 
 async function loadSettings() {
@@ -681,17 +721,9 @@ form.addEventListener("submit", async (event) => {
     const response = await requestJSON("/api/config", formSettings());
     fillSettings(response.settings);
     await loadVpnData();
-    form.elements.radarr_api_key.value = "";
-    form.elements.sonarr_api_key.value = "";
-    form.elements.clear_radarr_api_key.checked = false;
-    form.elements.clear_sonarr_api_key.checked = false;
-    form.elements.qbittorrent_password.value = "";
-    form.elements.clear_qbittorrent_password.checked = false;
-    form.elements.plex_token.value = "";
-    form.elements.clear_plex_token.checked = false;
-    for (const name of ["prowlarr", "pulsarr"]) {
-      form.elements[name + "_api_key"].value = "";
-      form.elements["clear_" + name + "_api_key"].checked = false;
+    for (const [, field] of SECRETS) {
+      form.elements[field].value = "";
+      form.elements["clear_" + field].checked = false;
     }
     savedSignature = signature();
     checkSavedSetup();
@@ -726,6 +758,12 @@ for (const button of document.querySelectorAll("[data-test]")) {
 }
 
 // ---- Downloads page ----
+let mediaServer = "Plex"; // or Jellyfin / Emby, from the server
+
+function stageLabel(key, label) {
+  return key === "plex" ? `In ${mediaServer}` : label;
+}
+
 const STAGES = [
   ["grabbed", "Grabbed"],
   ["downloading", "Downloading"],
@@ -810,8 +848,9 @@ function renderDownload(item) {
   track.className = "download-stages stages-" + stages.length;
   for (const [key, label] of stages) {
     const state = item.stages[key] || "todo";
-    const step = createTextElement("li", "stage stage-" + state, label);
-    step.setAttribute("aria-label", `${label}: ${state}`);
+    const name = stageLabel(key, label);
+    const step = createTextElement("li", "stage stage-" + state, name);
+    step.setAttribute("aria-label", `${name}: ${state}`);
     track.append(step);
   }
   card.append(track);
@@ -845,6 +884,7 @@ async function loadDownloads() {
   const all = document.querySelector("#downloads-all").checked ? "?all=1" : "";
   try {
     const response = await requestJSON("/api/downloads" + all);
+    if (response.media_server) mediaServer = response.media_server;
     const problems = Object.values(response.sources || {})
       .filter((source) => !source.ok && source.configured !== false)
       .map((source) => source.message);
@@ -873,7 +913,7 @@ const ACTIONS = {
   resume: { label: "Resume" },
   search: { label: "Search now" },
   retry_import: { label: "Retry import" },
-  plex_scan: { label: "Scan Plex" },
+  plex_scan: { label: () => `Scan ${mediaServer}` },
   remove_retry: {
     label: "Remove & find another",
     confirm: (title) => `Remove “${title}” and look for a different release?\n\nIt's removed from Radarr/Sonarr and qBittorrent (with its downloaded data) and this release is blocked so it isn't grabbed again.`,
@@ -907,7 +947,8 @@ function actionBar(item) {
   bar.className = "item-actions";
   for (const name of names) {
     const action = ACTIONS[name];
-    const button = createTextElement("button", "item-action" + (action.danger ? " danger" : ""), action.label);
+    const text = typeof action.label === "function" ? action.label() : action.label;
+    const button = createTextElement("button", "item-action" + (action.danger ? " danger" : ""), text);
     button.type = "button";
     button.addEventListener("click", async () => {
       const title = item.title || item.release || "this download";
@@ -943,7 +984,12 @@ function pipelineStages(item, plexOn) {
     ? { requested: item.level === "warning" ? "warning" : "current" }
     : { requested: "done", ...item.stages };
   return PIPELINE.filter(([key]) => key !== "plex" || plexOn)
-    .map(([key, label, doing]) => ({ key, label, doing, state: states[key] || "todo" }));
+    .map(([key, label, doing]) => ({
+      key,
+      label: stageLabel(key, label),
+      doing: key === "plex" ? `Adding to ${mediaServer}` : doing,
+      state: states[key] || "todo",
+    }));
 }
 
 function dashRow(item, plexOn) {
@@ -1038,6 +1084,7 @@ async function loadDashboard() {
   const sources = document.querySelector("#dash-sources");
   try {
     const data = await requestJSON("/api/dashboard");
+    if (data.media_server) mediaServer = data.media_server;
     const plexOn = Boolean(data.plex);
     const items = data.items || [];
     const requests = (data.requests || []).map((item) => ({ ...item, kind: "request" }));
@@ -1104,10 +1151,11 @@ const setupChecks = [
   { test: "clamav", dot: "#scanner-nav-status", good: "ClamAV is responding", failure: "warning" },
   { test: "radarr", dot: "#radarr-nav-status", good: "Connected to Radarr", failure: "warning" },
   { test: "sonarr", dot: "#sonarr-nav-status", good: "Connected to Sonarr", failure: "warning" },
-  { test: "qbittorrent", dot: "#qbittorrent-nav-status", good: "Connected to qBittorrent", failure: "warning" },
-  { test: "plex", dot: "#plex-nav-status", good: "Connected to Plex", failure: "warning" },
-  { test: "prowlarr", dot: "#prowlarr-nav-status", good: "Connected to Prowlarr", failure: "warning" },
-  { test: "pulsarr", dot: "#pulsarr-nav-status", good: "Connected to Pulsarr", failure: "warning" },
+  ...[
+    ["qbittorrent", "qBittorrent"], ["transmission", "Transmission"], ["deluge", "Deluge"], ["sabnzbd", "SABnzbd"],
+    ["nzbget", "NZBGet"], ["plex", "Plex"], ["jellyfin", "Jellyfin / Emby"], ["prowlarr", "Prowlarr"],
+    ["pulsarr", "Pulsarr"], ["overseerr", "Overseerr / Jellyseerr"],
+  ].map(([test, name]) => ({ test, dot: `#${test}-nav-status`, good: `Connected to ${name}`, failure: "warning", optional: true })),
 ];
 
 async function checkSavedSetup() {
@@ -1120,7 +1168,7 @@ async function checkSavedSetup() {
       if (response.ok) {
         const missingOptional = (response.details || []).some((item) => item.optional && !item.ok);
         state = missingOptional ? "warning" : "ready";
-      } else if (response.configured === false) state = "problem";
+      } else if (response.configured === false) state = check.optional ? "" : "problem";
       message = response.details
         ? response.details.filter((item) => !item.ok).map((item) => item.message).join(" ")
         : response.message;
@@ -1128,8 +1176,8 @@ async function checkSavedSetup() {
       message = error.message;
     }
     dot.classList.remove("ready", "warning", "problem");
-    dot.classList.add(state);
-    const label = state === "ready" ? check.good : message || "Check failed";
+    if (state) dot.classList.add(state);
+    const label = state === "ready" ? check.good : !state ? "Not set up (optional)" : message || "Check failed";
     dot.setAttribute("aria-label", label);
     dot.title = label;
   }

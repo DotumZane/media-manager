@@ -48,11 +48,12 @@ button { cursor: pointer; }
 .brand strong { display: block; font-family: Manrope, "DM Sans", sans-serif; font-size: 15px; font-weight: 750; letter-spacing: -.025em; }
 .brand small { display: block; margin-top: 4px; color: #aab7ae; font-family: "DM Mono", monospace; font-size: 9px; letter-spacing: .14em; }
 .nav-caption { margin: 0 11px 10px; color: #a0afa4; font-family: "DM Mono", monospace; font-size: 10px; font-weight: 600; letter-spacing: .13em; }
-.nav-caption-sub { margin-top: 24px; }
-.side-nav { display: flex; flex-direction: column; gap: 4px; }
+.nav-caption-sub { margin-top: 18px; }
+.side-nav { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3a4a40 transparent; }
 .nav-item {
   width: 100%;
-  min-height: 43px;
+  min-height: 38px;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 11px;
@@ -313,7 +314,7 @@ button { cursor: pointer; }
   .brand img { width: 29px; height: 29px; }
   .brand strong { font-size: 13px; }
   .brand small, .nav-caption, .sidebar-bottom { display: none; }
-  .side-nav { flex-direction: row; gap: 4px; overflow-x: auto; padding-bottom: 2px; }
+  .side-nav { flex-direction: row; gap: 4px; overflow-x: auto; overflow-y: hidden; padding-bottom: 2px; }
   .nav-item { width: auto; min-width: 0; min-height: 35px; flex: 1 0 auto; justify-content: center; gap: 6px; padding: 0 8px; }
   .nav-icon { width: 23px; height: 23px; font-size: 12px; }
   .nav-label { font-size: 11px; }
@@ -491,3 +492,17 @@ button { cursor: pointer; }
 .toast.success { background: #2f6b55; }
 .toast.error { background: #a3483f; }
 @media (max-width: 700px) { .toast { right: 16px; left: 16px; bottom: 16px; max-width: none; } }
+
+/* More download clients, media servers and request apps */
+.transmission-icon { background: #b8423a; }
+.card-icon.transmission-icon { border-color: #f0d3d0; background: #fbefee; color: #b8423a; font-family: Manrope, sans-serif; font-size: 12px; }
+.deluge-icon { background: #4a7fb5; }
+.card-icon.deluge-icon { border-color: #d5e2f0; background: #eef4fa; color: #3f6f9f; font-family: Manrope, sans-serif; font-size: 12px; }
+.sabnzbd-icon { background: #c7a21a; }
+.card-icon.sabnzbd-icon { border-color: #efe3b8; background: #fcf8e8; color: #9c7d0e; font-family: Manrope, sans-serif; font-size: 12px; }
+.nzbget-icon { background: #3f8f4e; }
+.card-icon.nzbget-icon { border-color: #d3e8d7; background: #eef7f0; color: #357a42; font-family: Manrope, sans-serif; font-size: 12px; }
+.jellyfin-icon { background: #7b57c4; }
+.card-icon.jellyfin-icon { border-color: #e2d8f3; background: #f5f1fb; color: #6847ad; font-family: Manrope, sans-serif; font-size: 12px; }
+.overseerr-icon { background: #5a5fd0; }
+.card-icon.overseerr-icon { border-color: #dcdcf5; background: #f2f2fc; color: #4a4fb8; font-family: Manrope, sans-serif; font-size: 12px; }

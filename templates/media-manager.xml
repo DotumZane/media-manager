@@ -14,7 +14,7 @@ Clean media goes on to Radarr or Sonarr automatically. Anything rejected stays w
 
 Everything is set up from a simple web page with built-in connection tests, and an activity log shows every download it has checked.
 
-A dashboard follows every request from Requested to ready-to-watch, using Radarr, Sonarr and optionally qBittorrent, Plex, Pulsarr and Prowlarr, and flags anything stuck.
+A dashboard follows every request from Requested to ready-to-watch, using Radarr and Sonarr plus, optionally, qBittorrent, Transmission, Deluge, SABnzbd or NZBGet, Plex, Jellyfin or Emby, Overseerr, Jellyseerr or Pulsarr, and Prowlarr, and flags anything stuck.
 
 Optional VPN Guard watches your download client's VPN. If the VPN drops, it stops the apps you choose, and it can start them again once the VPN has been stable for a while.</Overview>
   <Support>https://github.com/DotumZane/media-manager/issues</Support>
@@ -24,6 +24,12 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.11.0 (2026-11-29)
+- More download clients: Transmission, Deluge, SABnzbd and NZBGet, alongside qBittorrent, with live progress, stalled warnings and Pause/Resume. Usenet downloads show when they're unpacking.
+- Jellyfin and Emby: an In Jellyfin/In Emby step, Ready to watch notifications and a Scan button, instead of or as well as Plex.
+- Overseerr and Jellyseerr: who requested each title, and requests waiting for approval or a release.
+- The sidebar is grouped into Integrations, Download clients and Media &amp; requests. Services you haven't set up show a grey dot instead of red.
+
 ### 1.10.0 (2026-11-29)
 - Dark mode: a switch next to Sign out chooses Auto (follows your computer or phone), Light or Dark. The sign-in page follows it too.
 
