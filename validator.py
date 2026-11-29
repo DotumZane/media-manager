@@ -734,10 +734,56 @@ def read_vpn_status():
         return dict(VPN_STATUS)
 
 
+VPN_TRIP_FILE = STATE / "vpn_guard.json"
+
+
+def save_vpn_trip():
+    """Keep a VPN Guard stop across restarts (state is otherwise in memory)."""
+    with VPN_STATUS_LOCK:
+        data = {
+            "tripped": bool(VPN_STATUS.get("tripped")),
+            "stopped_containers": list(VPN_STATUS.get("stopped_containers") or []),
+            "last_message": VPN_STATUS.get("last_message", ""),
+        }
+    try:
+        fd, temp_name = tempfile.mkstemp(prefix=".vpn-", suffix=".tmp", dir=STATE)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+        os.replace(temp_name, VPN_TRIP_FILE)
+    except OSError:
+        pass
+
+
+def load_vpn_trip():
+    try:
+        data = json.loads(VPN_TRIP_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict) or not data.get("tripped"):
+        return
+    stopped = [name for name in data.get("stopped_containers") or [] if isinstance(name, str)]
+    with VPN_STATUS_LOCK:
+        VPN_STATUS.update(
+            state="tripped", tripped=True, stopped_containers=stopped,
+            last_message=(str(data.get("last_message") or "VPN Guard had stopped apps.")
+                          + " (Remembered after Media Manager restarted.)"),
+        )
+
+
 def set_vpn_status(**updates):
     with VPN_STATUS_LOCK:
+        changed = (
+            ("tripped" in updates and updates["tripped"] != VPN_STATUS.get("tripped"))
+            or ("stopped_containers" in updates and updates["stopped_containers"] != VPN_STATUS.get("stopped_containers"))
+        )
         VPN_STATUS.update(updates)
-        return dict(VPN_STATUS)
+        result = dict(VPN_STATUS)
+    if changed:
+        save_vpn_trip()
+    return result
+
+
+load_vpn_trip()
 
 
 def stop_container(container_id, grace_seconds=10):

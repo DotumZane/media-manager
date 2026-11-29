@@ -126,6 +126,54 @@ class StopAndRestartTests(unittest.TestCase):
         self.mm.normalize_settings(dict(BASE, vpn_auto_restart=False, vpn_shutdown_containers=["gluetun"]))
 
 
+class RestartMemoryTests(unittest.TestCase):
+    """A VPN Guard stop survives Media Manager restarting."""
+
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        run_threads_inline(self.mm)
+        self.docker = FakeDocker(self.mm)
+        configure(self.mm, **BASE)
+
+    def restart(self):
+        restarted = load_validator(self, STATE_DIR=str(self.mm.STATE))
+        self.clock.install(restarted)
+        run_threads_inline(restarted)
+        docker = FakeDocker(restarted)
+        docker.running.update(self.docker.running)
+        configure(restarted, **BASE)
+        return restarted, docker
+
+    def test_stop_is_remembered_and_auto_restart_still_happens(self):
+        self.docker.vpn_up = False
+        for _ in range(3):
+            self.mm.run_vpn_check(trigger=True)
+        restarted, docker = self.restart()
+        status = restarted.read_vpn_status()
+        self.assertTrue(status["tripped"])
+        self.assertEqual(sorted(status["stopped_containers"]), ["qbittorrent", "sonarr"])
+        self.assertIn("Remembered after Media Manager restarted", status["last_message"])
+        self.assertEqual(restarted.health_problems()[0]["title"], "VPN Guard stopped apps")
+        docker.vpn_up = True
+        restarted.run_vpn_recovery_check()
+        self.clock.now += 600
+        restarted.run_vpn_recovery_check()
+        self.assertEqual(sorted(docker.started), ["qbittorrent", "sonarr"])
+        self.assertFalse(restarted.read_vpn_status()["tripped"])
+
+    def test_rearm_or_recovery_clears_the_memory(self):
+        self.docker.vpn_up = False
+        for _ in range(3):
+            self.mm.run_vpn_check(trigger=True)
+        self.mm.set_vpn_status(tripped=False, stopped_containers=[])
+        restarted, _ = self.restart()
+        self.assertFalse(restarted.read_vpn_status()["tripped"])
+
+    def test_no_file_means_normal_start(self):
+        self.assertFalse(self.mm.read_vpn_status()["tripped"])
+
+
 class SelfCheckTests(unittest.TestCase):
     """Checking Media Manager's own connection (shared VPN-routed network)."""
 
