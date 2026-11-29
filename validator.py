@@ -2571,6 +2571,9 @@ def transmission_rpc(settings, method, arguments=None):
                 continue
             if exc.code == 401:
                 raise RuntimeError("Transmission rejected the username or password.")
+            if exc.code == 403:
+                raise RuntimeError("Transmission refused this address. Add Media Manager's IP to rpc-whitelist "
+                                   "in Transmission's settings.json, or set rpc-whitelist-enabled to false.")
             raise
         if not isinstance(data, dict) or data.get("result") != "success":
             raise RuntimeError(f"Transmission said: {(data or {}).get('result', 'no answer')}")

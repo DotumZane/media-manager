@@ -106,6 +106,11 @@ class TransmissionTests(ClientTestCase):
         bad = dict(self.settings(), transmission_password="nope")
         self.assertIn("rejected the username or password", self.mm.test_transmission_connection(bad)["message"])
 
+    def test_whitelist_refusal_is_explained(self):
+        blocked = FakeHTTP(self, lambda m, p, q, h, b: (403, b"<h1>403: Forbidden</h1>Unauthorized IP Address."))
+        result = self.mm.test_transmission_connection({"transmission_url": blocked.url})
+        self.assertIn("rpc-whitelist", result["message"])
+
     def test_progress_and_pause(self):
         item = self.only_item()
         self.assertEqual((item["progress"], item["speed"], item["eta"], item["status"]), (0.5, 2_000_000, 250, "Downloading"))
