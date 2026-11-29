@@ -1167,7 +1167,18 @@ def test_paths(candidate):
         {"ok": input_ok, "message": "Completed downloads folder is readable." if input_ok else "Completed downloads folder is missing or unreadable."},
         {"ok": quarantine_ok, "message": "Quarantine location is writable." if quarantine_ok else "Quarantine location or its parent is not writable."},
     ]
-    return {"ok": all(item["ok"] for item in details), "details": details}
+    ok = all(item["ok"] for item in details)
+    if input_ok:
+        # Optional: someone using only Radarr or only Sonarr needs just one.
+        for name, app in (("Movies", "Radarr"), ("TV", "Sonarr")):
+            found = (input_path / name).is_dir()
+            details.append({
+                "ok": found,
+                "optional": True,
+                "message": f"{name} folder found." if found
+                else f"No {name} folder inside the completed downloads folder (needed for {app} downloads).",
+            })
+    return {"ok": ok, "details": details}
 
 
 WEB_ROOT = Path(__file__).parent / "web"

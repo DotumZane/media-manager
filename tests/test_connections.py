@@ -70,5 +70,31 @@ class ArrConnectionTests(unittest.TestCase):
         self.assertTrue(self.mm.test_arr_connection("Radarr", candidate)["ok"])
 
 
+class FolderCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.mm = load_validator(self)
+
+    def check(self):
+        return self.mm.test_paths(self.mm.request_settings({}))
+
+    def test_all_present(self):
+        result = self.check()
+        self.assertTrue(result["ok"])
+        self.assertTrue(all(item["ok"] for item in result["details"]))
+
+    def test_missing_tv_folder_is_a_warning_not_a_failure(self):
+        (self.mm.INPUT / "TV").rmdir()
+        result = self.check()
+        self.assertTrue(result["ok"])
+        missing = [item for item in result["details"] if not item["ok"]]
+        self.assertEqual(len(missing), 1)
+        self.assertTrue(missing[0]["optional"])
+        self.assertIn("No TV folder", missing[0]["message"])
+
+    def test_unreadable_downloads_folder_fails(self):
+        self.mm.apply_settings(self.mm.normalize_settings({"input_path": str(self.mm.TMP / "missing")}))
+        self.assertFalse(self.check()["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -681,8 +681,10 @@ async function checkSavedSetup() {
     let message = "";
     try {
       const response = await requestJSON("/api/test/" + check.test, {});
-      if (response.ok) state = "ready";
-      else if (response.configured === false) state = "problem";
+      if (response.ok) {
+        const missingOptional = (response.details || []).some((item) => item.optional && !item.ok);
+        state = missingOptional ? "warning" : "ready";
+      } else if (response.configured === false) state = "problem";
       message = response.details
         ? response.details.filter((item) => !item.ok).map((item) => item.message).join(" ")
         : response.message;
