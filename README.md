@@ -267,6 +267,10 @@ Connect Pulsarr to see who asked for each title, and to catch requests that were
 
 Downloads then show **Requested by** and the time it was requested. Requests waiting for approval in Pulsarr, or sent to Radarr/Sonarr but not grabbed yet, appear under **Waiting for a release**.
 
+### Light and dark mode
+
+The button next to **Sign out** switches between **Auto** (follows your computer or phone), **Light** and **Dark**. The choice is remembered in that browser.
+
 ## Following downloads
 
 The **Downloads** page follows each download from the moment Radarr or Sonarr grabs it until it's in your library:
@@ -408,6 +412,8 @@ python3 -m unittest discover -s tests -v
 ```
 
 Every push and pull request runs these tests on GitHub. The workflow then builds the image and starts it to confirm the page loads, the health check answers, and the app runs as user 99. An image is only published if all of that passes.
+
+The dark theme (`web/dark.css`, `web/login-dark.css`) is generated from the light stylesheets. After changing a colour, run `python3 tools/make_dark_css.py`; a test fails if you forget.
 
 ## License
 

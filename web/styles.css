@@ -124,8 +124,8 @@ button { cursor: pointer; }
 .save-state { color: #66736b; font-size: 11px; white-space: nowrap; }
 .save-state.pending { color: #a46a2e; }
 .save-state.error { max-width: 260px; overflow: hidden; color: #b44d46; text-overflow: ellipsis; white-space: nowrap; }
-.logout-button { padding: 7px 9px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #66736b; font-size: 11px; font-weight: 600; transition: .16s ease; }
-.logout-button:hover { border-color: #e1e7e1; background: #f7f9f7; color: var(--green-dark); }
+.logout-button, .theme-button { padding: 7px 9px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: #66736b; font-size: 11px; font-weight: 600; transition: .16s ease; }
+.logout-button:hover, .theme-button:hover { border-color: #e1e7e1; background: #f7f9f7; color: var(--green-dark); }
 
 .main-content { width: 100%; max-width: 1320px; margin: 0 auto; padding: 42px 44px 38px; }
 .page-heading { margin: 0 0 25px; }
@@ -323,7 +323,7 @@ button { cursor: pointer; }
   .topbar-status { font-size: 10px; }
   .topbar-actions { gap: 7px; }
   .save-state { display: none; }
-  .logout-button { padding: 6px; font-size: 10px; }
+  .logout-button, .theme-button { padding: 6px; font-size: 10px; }
   .main-content { padding: 24px 16px 28px; }
   .page-heading { margin-bottom: 17px; }
   .page-heading h1 { font-size: 25px; }

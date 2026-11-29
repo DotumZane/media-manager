@@ -1377,6 +1377,8 @@ class SetupHandler(BaseHTTPRequestHandler):
         public_assets = {
             "/login.css": ("login.css", "text/css; charset=utf-8"),
             "/login.js": ("login.js", "text/javascript; charset=utf-8"),
+            "/login-dark.css": ("login-dark.css", "text/css; charset=utf-8"),
+            "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
             "/icon.svg": (None, "image/svg+xml"),
         }
         if path in public_assets:
@@ -1451,6 +1453,7 @@ class SetupHandler(BaseHTTPRequestHandler):
 
         assets = {
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+            "/dark.css": ("dark.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
         }
         asset = assets.get(path)

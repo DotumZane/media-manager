@@ -1137,6 +1137,25 @@ async function checkSavedSetup() {
 
 window.setInterval(checkSavedSetup, 60000);
 
+// ---- Theme: Auto (follows the computer) → Light → Dark ----
+const THEMES = { auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" };
+const themeButton = document.querySelector("#theme-button");
+
+function showTheme() {
+  const pref = window.mediaManagerTheme ? window.mediaManagerTheme.get() : "auto";
+  themeButton.textContent = THEMES[pref] || THEMES.auto;
+  themeButton.setAttribute("aria-label", `Theme: ${pref}. Click to change.`);
+}
+
+themeButton.addEventListener("click", () => {
+  if (!window.mediaManagerTheme) return;
+  const order = ["auto", "light", "dark"];
+  const next = order[(order.indexOf(window.mediaManagerTheme.get()) + 1) % order.length];
+  window.mediaManagerTheme.set(next);
+  showTheme();
+});
+showTheme();
+
 for (const button of document.querySelectorAll("[data-go-page]")) {
   button.addEventListener("click", () => showPage(button.dataset.goPage));
 }

@@ -3,10 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <title>Media Manager · Settings</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <script src="/theme.js"></script>
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/dark.css" />
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -88,6 +90,7 @@
             <button id="save-button" class="button button-primary" type="submit" form="settings-form" disabled>
               <span>Save changes</span><span aria-hidden="true">✓</span>
             </button>
+            <button id="theme-button" class="theme-button" type="button" title="Switch between automatic, light and dark">◐ Auto</button>
             <button id="logout-button" class="logout-button" type="button">Sign out</button>
           </div>
         </header>
