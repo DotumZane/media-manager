@@ -161,6 +161,7 @@ Steps 1–3 are required. The rest are optional; do the ones for the services yo
 |---|---|---|
 | Completed downloads folder | `/data/Downloads/Complete` | Must contain `Movies` and `TV`. |
 | Quarantine folder | `/data/Quarantine` | Created if missing. Must be on the same share as the downloads. |
+| Warn when free space drops below | 50 GB | Raises a problem (and a notification, if they're on) when the disk under either folder gets this full. `0` turns it off. |
 
 Click **Check folders**. It confirms the downloads folder is readable, the quarantine folder is writable, and that `Movies` and `TV` exist.
 
@@ -247,6 +248,8 @@ Connect Overseerr, Jellyseerr or Pulsarr to see **who requested** each title, an
 
 Declined requests are left out, and only usernames are shown, never email addresses.
 
+**Approving Pulsarr requests:** if you use Pulsarr's approval rules (quotas, or routes that require approval), requests waiting for approval appear under **Needs attention** with **Approve** and **Reject** buttons. They're sent to Pulsarr, which then routes approved requests to Radarr or Sonarr as usual. If your Pulsarr version doesn't accept approvals made with an API key, the button says so and you can approve it in Pulsarr instead.
+
 Even without a request app, Media Manager lists movies recently added to Radarr and episodes that recently aired in Sonarr that haven't downloaded yet.
 
 ### Step 7: Prowlarr (optional)
@@ -272,12 +275,14 @@ See [VPN Guard](#vpn-guard). Needs the Docker socket.
 Media Manager opens on the **Dashboard**:
 
 - **Counts** at the top: on the way, waiting for a release, needs attention, finished today. Click one to jump to its list.
-- **Needs attention:** stalled or failed downloads, imports Radarr/Sonarr refuse (with their reason), and requests that still haven't been found after a couple of days.
+- **Needs attention:** stalled or failed downloads, imports Radarr/Sonarr refuse (with their reason), requests that still haven't been found after a couple of days, and Pulsarr requests waiting for your approval.
 - **On the way:** each movie or show with a six-step bar, the step it's on, and the percentage, speed and time left while it downloads.
-- **Waiting for a release:** requested or recently aired titles that haven't been grabbed yet, including movies that aren't released yet.
+- **Waiting for a release:** requested or recently aired titles that are out but haven't been grabbed yet.
+- **Coming soon:** movies Radarr wants that aren't released yet. Radarr searches for them once they're out, so they aren't counted as waiting.
 - **Finished today:** what was imported or became ready to watch, with whether each torrent is still seeding (ratio and upload speed).
 - **Seeding line:** how many torrents are seeding, the total upload speed and how much they've uploaded. It covers every finished torrent in your client, not just today's.
 - **Prowlarr line:** whether all indexers are working.
+- **Free space line:** how much space is left on the downloads and quarantine disk. It turns red below the limit set on the Folders page.
 
 It updates every few seconds while it's open.
 
@@ -299,6 +304,7 @@ Buttons on each item, on the Dashboard and the Downloads page. Only the ones tha
 | **Remove & find another** | Removes the download from Radarr/Sonarr and your download client (including its downloaded data), blocks that release, and searches for a different one. Use it for stalled or bad downloads. |
 | **Remove** | Same, but doesn't search again. |
 | **Search now** | Asks Radarr/Sonarr to search for a waiting movie or episode right away. |
+| **Approve / Reject** | Approves or rejects a request waiting in Pulsarr's approval queue. Rejecting asks first. |
 | **Retry import** | Tries a waiting or refused import again on the next check. |
 | **Scan Plex / Jellyfin / Emby** | Asks your media server to scan when something was imported but hasn't shown up. |
 
@@ -377,6 +383,7 @@ You're notified when:
 - **ClamAV can't scan downloads.**
 - **A download is stalled or has an error** in your download client.
 - **Indexers are failing** in Prowlarr.
+- **A disk is running low on space** (the limit is on the Folders page).
 - **Something is ready to watch** in Plex, Jellyfin or Emby (turn off with **Tell me when something is ready to watch**).
 - **Each problem is fixed** ("Resolved: …").
 
@@ -406,6 +413,12 @@ What changed in each version is listed in the app's **Changes** section, which U
 **Staying on one version:** the image is `ghcr.io/dotumzane/media-manager`, built for amd64 (Unraid) and arm64. `:latest` follows each release, and every release has its own tag such as `:v1.11.0`. To stay on one version, edit the container and change **Repository** to that tag.
 
 **If Unraid says there's no update** right after a release, wait a few minutes (the image is still being built), then click **Check for Updates** again.
+
+### Backing up your settings
+
+Open **Backup** in the sidebar and click **Download backup** to save every setting as a JSON file. Keep **Include passwords and API keys** on for a complete backup, and keep the file somewhere private, because anyone with it can use those keys. Turn it off to leave them out.
+
+To restore, choose the file under **Restore settings** and click **Restore settings**. It replaces the current settings. Passwords and keys that aren't in the file keep their current values. Downloads, history and the event log aren't affected. This is also the quickest way to move Media Manager to a new server.
 
 ### Moving from MediaValidator
 
@@ -471,12 +484,13 @@ Still stuck? [Open an issue](https://github.com/DotumZane/media-manager/issues) 
 | VPN failures before stopping | 3 | 1–10 |
 | VPN stable for (auto-restart) | 10 min | 1–1440 |
 | Notify when a problem lasts | 15 min | 1–1440 |
+| Warn when free space drops below | 50 GB | 0 (off)–1000000 |
 
 Settings are stored in `/state/config.json` and history in `/state/validator.db`, inside your Appdata folder.
 
 Most settings can also be pre-set with environment variables. Anything saved on the setup page takes precedence.
 
-- **Folders and scanning:** `INPUT`, `QUARANTINE`, `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SCAN_ROOT`, `CLAMAV_TIMEOUT`, `SCAN_INTERVAL`, `SETTLE_SECONDS`, `IMPORT_RETRY_SECONDS`
+- **Folders and scanning:** `INPUT`, `QUARANTINE`, `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SCAN_ROOT`, `CLAMAV_TIMEOUT`, `SCAN_INTERVAL`, `SETTLE_SECONDS`, `IMPORT_RETRY_SECONDS`, `MIN_FREE_GB`
 - **Radarr and Sonarr:** `RADARR_URL`, `RADARR_API_KEY`, `RADARR_IMPORT_ROOT`, `SONARR_URL`, `SONARR_API_KEY`, `SONARR_IMPORT_ROOT`
 - **Download clients:** `QBITTORRENT_URL`, `QBITTORRENT_USERNAME`, `QBITTORRENT_PASSWORD`, `TRANSMISSION_URL`, `TRANSMISSION_USERNAME`, `TRANSMISSION_PASSWORD`, `DELUGE_URL`, `DELUGE_PASSWORD`, `SABNZBD_URL`, `SABNZBD_API_KEY`, `NZBGET_URL`, `NZBGET_USERNAME`, `NZBGET_PASSWORD`
 - **Media servers:** `PLEX_URL`, `PLEX_TOKEN`, `JELLYFIN_URL`, `JELLYFIN_API_KEY`

@@ -137,6 +137,8 @@ button { cursor: pointer; }
 /* Any element given the hidden attribute stays hidden, whatever display its class sets. */
 [hidden] { display: none !important; }
 .settings-card { min-height: 410px; padding: 29px 30px 25px; border: 1px solid #e4e9e4; border-radius: 11px; background: #fff; box-shadow: 0 11px 32px rgba(31,54,42,.045); }
+.settings-page[data-settings-page="backup"] .settings-card { min-height: 0; }
+.settings-page[data-settings-page="backup"] .settings-card + .settings-card { margin-top: 18px; }
 .card-heading { display: flex; align-items: center; gap: 13px; margin-bottom: 28px; padding-bottom: 20px; border-bottom: 1px solid #edf1ed; }
 .card-heading > div:nth-child(2) { min-width: 0; }
 .card-icon { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border: 1px solid #dce9df; border-radius: 9px; background: #eff6f0; color: var(--green); font-size: 14px; }
@@ -471,6 +473,8 @@ button { cursor: pointer; }
 .dash-ready-row strong { min-width: 0; color: #29342e; font-size: 13px; overflow-wrap: anywhere; }
 .dash-ready-row small { flex: none; color: #3c805d; font-size: 11px; }
 .dash-indexers { margin: 0 0 16px; padding: 10px 14px; border: 1px solid #dfe8e1; border-radius: 8px; background: #f4faf5; color: #3c805d; font-size: 12px; }
+.dash-soon-row { border-left-color: #8a9bb5; }
+.dash-soon-row small { color: #68766e; }
 .dash-seeding { border-color: #d9e2ef; background: #f5f8fc; color: #3f5f86; }
 .dash-seed-tag { margin-right: 8px; padding: 1px 6px; border-radius: 4px; background: #eef1ef; color: #68766e; }
 .dash-seed-tag.active { background: #e9f0f9; color: #3f5f86; }

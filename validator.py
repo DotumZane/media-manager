@@ -56,6 +56,7 @@ def default_settings():
         ),
         "scan_interval": os.getenv("SCAN_INTERVAL", "60"),
         "settle_seconds": os.getenv("SETTLE_SECONDS", "120"),
+        "min_free_gb": os.getenv("MIN_FREE_GB", "50"),
         "import_retry_seconds": os.getenv("IMPORT_RETRY_SECONDS", "300"),
         "vpn_enabled": False,
         "vpn_check_container": "",
@@ -161,6 +162,7 @@ def normalize_settings(raw):
         ("vpn_failure_threshold", 1, 10),
         ("vpn_restart_after_minutes", 1, 1440),
         ("notify_after_minutes", 1, 1440),
+        ("min_free_gb", 0, 1_000_000),
     ):
         try:
             settings[field] = int(settings[field])
@@ -730,6 +732,55 @@ def check_problems():
         notify(problem["title"], f"{problem['detail']} (for {minutes} minute{'s' if minutes != 1 else ''})", "warning")
 
 
+# ---- disk space ----
+
+GB = 1024 ** 3
+
+
+def disk_space():
+    """Free space for the downloads and quarantine folders (one entry per disk)."""
+    with CONFIG_LOCK:
+        folders = (("Downloads", INPUT), ("Quarantine", QUARANTINE))
+    found, seen = [], {}
+    for label, folder in folders:
+        try:
+            device = folder.stat().st_dev
+            usage = shutil.disk_usage(folder)
+        except OSError:
+            continue
+        if device in seen:
+            seen[device]["label"] += f" and {label}"
+            continue
+        seen[device] = {"label": label, "free": usage.free, "total": usage.total}
+        found.append(seen[device])
+    return found
+
+
+def size_text(size):
+    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
+        if size < 1024 or unit == "PB":
+            return f"{size:.0f} {unit}" if unit in ("B", "KB") or size >= 100 else f"{size:.1f} {unit}"
+        size /= 1024
+
+
+def check_disk_space():
+    """Raise a problem when a download or quarantine disk is nearly full."""
+    with CONFIG_LOCK:
+        limit = int(CONFIG.get("min_free_gb") or 0)
+    low = set()
+    for disk in disk_space():
+        key = "disk:" + disk["label"]
+        if limit and disk["free"] < limit * GB:
+            low.add(key)
+            problem_set(key, f"Low disk space: {disk['label']}",
+                        f"Only {size_text(disk['free'])} free (warning below {limit} GB). "
+                        "Downloads and imports fail once the disk is full.")
+    with PROBLEMS_LOCK:
+        stale = [key for key in PROBLEMS if key.startswith("disk:") and key not in low]
+    for key in stale:
+        problem_clear(key, f"{key[5:]} has enough free space again.")
+
+
 def health_problems():
     now = time.time()
     with PROBLEMS_LOCK:
@@ -1155,6 +1206,32 @@ def persist_settings(payload):
     return public_settings()
 
 
+# ---- settings backup ----
+
+BACKUP_FORMAT = "media-manager-settings"
+
+
+def settings_backup(include_secrets=True):
+    with CONFIG_LOCK:
+        settings = dict(CONFIG)
+    if not include_secrets:
+        for field in SECRET_FIELDS:
+            settings[field] = ""
+    return {"format": BACKUP_FORMAT, "version": 1, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "includes_secrets": include_secrets, "settings": settings}
+
+
+def backup_settings(payload):
+    """The settings inside a backup file, checked. Passwords and keys left
+    out of the backup keep their current values."""
+    if not isinstance(payload, dict) or payload.get("format") != BACKUP_FORMAT:
+        raise ValueError("That isn't a Media Manager settings backup.")
+    settings = payload.get("settings")
+    if not isinstance(settings, dict):
+        raise ValueError("The backup has no settings in it.")
+    return {key: value for key, value in settings.items() if not str(key).startswith("clear_")}
+
+
 def test_arr_connection(app_name, candidate):
     prefix = app_name.lower()
     base_url = candidate[f"{prefix}_url"]
@@ -1417,6 +1494,16 @@ class SetupHandler(BaseHTTPRequestHandler):
         if path == "/api/health":
             self.send_json(200, {"ok": True, "problems": health_problems()})
             return
+        if path == "/api/backup":
+            include = parse_qs(urlsplit(self.path).query).get("secrets", ["1"])[0] != "0"
+            stamp = datetime.now().strftime("%Y-%m-%d")
+            body = json.dumps(settings_backup(include), indent=2).encode("utf-8")
+            self.send_content(200, body, "application/json; charset=utf-8", [
+                ("Content-Disposition", f'attachment; filename="media-manager-settings-{stamp}.json"'),
+                ("Cache-Control", "no-store"),
+            ])
+            log("SETTINGS: Downloaded a settings backup" + ("." if include else " without passwords or keys."))
+            return
         if path == "/api/vpn":
             try:
                 containers = docker_container_records()
@@ -1535,9 +1622,13 @@ class SetupHandler(BaseHTTPRequestHandler):
 
         try:
             payload = self.read_json()
-            if path == "/api/config":
+            if path in ("/api/config", "/api/restore"):
                 was_vpn_enabled = CONFIG["vpn_enabled"]
+                if path == "/api/restore":
+                    payload = backup_settings(payload)
                 settings = persist_settings(payload)
+                if path == "/api/restore":
+                    log("SETTINGS: Restored from a backup.")
                 if not settings["vpn_enabled"]:
                     set_vpn_status(
                         state="disabled", enabled=False,
@@ -3777,6 +3868,67 @@ def pulsarr_recent(settings):
     return requests
 
 
+APPROVAL_STATE = {"key": None, "at": 0, "items": []}
+
+
+def pulsarr_approvals(settings, now=None, use_cache=True):
+    """Requests waiting for approval in Pulsarr (only when its approval
+    rules are in use). Older Pulsarr versions have no approval API: empty."""
+    if not pulsarr_enabled(settings):
+        return []
+    now = time.time() if now is None else now
+    key = (settings["pulsarr_url"], settings["pulsarr_api_key"])
+    with PULSARR_LOCK:
+        if use_cache and APPROVAL_STATE["key"] == key and now - APPROVAL_STATE["at"] < PULSARR_CACHE_SECONDS:
+            return list(APPROVAL_STATE["items"])
+    try:
+        data = pulsarr_get(settings, "/v1/approval/requests?status=pending&limit=50") or {}
+        found = data.get("approvalRequests") if isinstance(data, dict) else None
+    except Exception:
+        found = None
+    items = []
+    for item in found or []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), int) or not item.get("contentTitle"):
+            continue
+        if item.get("status", "pending") != "pending":
+            continue
+        reason = str(item.get("approvalReason") or "").strip()
+        items.append({
+            "id": item["id"], "title": plain_title(item["contentTitle"]),
+            "kind": "movie" if str(item.get("contentType", "")).lower() == "movie" else "show",
+            "user": str(item.get("userName") or ""), "reason": reason,
+            "created_at": iso_seconds(item.get("createdAt")),
+        })
+    with PULSARR_LOCK:
+        APPROVAL_STATE.update(key=key, at=now, items=items)
+    return list(items)
+
+
+def pulsarr_decide(settings, approval_id, approve):
+    """Approve or reject one Pulsarr approval request."""
+    base, key = settings["pulsarr_url"], settings["pulsarr_api_key"]
+    verb = "approve" if approve else "reject"
+    body = {"notes": "Approved in Media Manager"} if approve else {"reason": "Rejected in Media Manager"}
+    url = f"{base}{PULSARR_PREFIX.get(base, '')}/v1/approval/requests/{int(approval_id)}/{verb}"
+    try:
+        data, _ = post_json(url, body, {"X-API-Key": key}, timeout=30)
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            raise ValueError(f"Pulsarr didn't let Media Manager {verb} requests with its API key. "
+                             f"{verb.capitalize()} it in Pulsarr instead.")
+        if exc.code in (404, 409):
+            raise ValueError("Pulsarr says that request was already handled or no longer exists.")
+        if exc.code == 503:
+            raise ValueError("Pulsarr couldn't reach Radarr/Sonarr to send it. Try again in a moment.")
+        raise
+    finally:
+        with PULSARR_LOCK:
+            APPROVAL_STATE["at"] = 0
+            PULSARR_STATE["at"] = 0
+    if isinstance(data, dict) and data.get("success") is False:
+        raise ValueError(f"Pulsarr: {data.get('message') or 'it refused'}")
+
+
 def pulsarr_requests(settings, now=None, use_cache=True):
     """(requests, error message). Cached for a minute."""
     if not pulsarr_enabled(settings):
@@ -3997,7 +4149,7 @@ def arr_wanted(app, settings, now):
 def new_request(key, title, app, since):
     return {"key": key, "kind": "request", "title": title, "app": app, "episodes": [], "episode_count": 0,
             "requested_by": "", "requested_at": since, "level": "waiting", "status": "", "since": since,
-            "headline": "Searching", "search_ids": [], "actions": []}
+            "headline": "Searching", "search_ids": [], "actions": [], "coming_soon": False}
 
 
 def build_requests(settings, handled, pulsarr_items, now):
@@ -4025,6 +4177,7 @@ def build_requests(settings, handled, pulsarr_items, now):
         if isinstance(movie.get("id"), int) and movie["available"]:
             entry["search_ids"] = [movie["id"]]
         if not movie["available"]:
+            entry["coming_soon"] = True
             entry["headline"] = "Not released yet"
             entry["status"] = "Not released yet. Radarr will search once it's out."
         elif now - movie["added"] > NOT_FOUND_WARNING_SECONDS:
@@ -4089,6 +4242,17 @@ def build_requests(settings, handled, pulsarr_items, now):
             entry["status"] = f"Sent to {app}, searching for a release"
         entries[key] = entry
 
+    for approval in pulsarr_approvals(settings, now):
+        key = title_key(approval["kind"], approval["title"])
+        app = "Radarr" if approval["kind"] == "movie" else "Sonarr"
+        entry = entries.get(key)
+        if entry is None:
+            entry = entries[key] = new_request(f"request:{key[0]}:{key[1]}", approval["title"], app,
+                                               approval["created_at"] or now)
+        entry.update(level="warning", headline="Awaiting approval", approval_id=approval["id"],
+                     coming_soon=False, requested_by=approval["user"] or entry["requested_by"])
+        entry["status"] = "Waiting for your approval in Pulsarr" + (f": {approval['reason']}" if approval["reason"] else "")
+
     output = list(entries.values())
     for entry in output:
         register_request(entry)
@@ -4127,6 +4291,7 @@ def build_dashboard(settings, now=None):
             indexers = {"total": state["total"], "failing": state["failing"]}
     data["indexers"] = indexers
     data["problems"] = health_problems()
+    data["disks"] = disk_space()
     data["plex"] = bool(media_name(settings))
     data["requests_on"] = bool(settings.get("radarr_url") or settings.get("sonarr_url")
                                or any(enabled(settings) for _, enabled, _ in REQUEST_SERVICES))
@@ -4176,10 +4341,14 @@ def register_download(described, item, mm, settings):
 
 def register_request(entry):
     ids = entry.pop("search_ids", [])
-    entry["actions"] = ["search"] if ids else []
+    approval_id = entry.pop("approval_id", None)
+    if approval_id is not None:
+        entry["actions"] = ["approve", "reject"]
+    else:
+        entry["actions"] = ["search"] if ids else []
     with ACTION_LOCK:
         ACTION_TARGETS[entry["key"]] = {"title": entry["title"], "actions": entry["actions"],
-                                        "app": entry["app"], "search_ids": ids}
+                                        "app": entry["app"], "search_ids": ids, "approval_id": approval_id}
 
 
 def arr_request(settings, app, method, path, body=None):
@@ -4272,6 +4441,10 @@ def run_action(settings, action, key):
     elif action == "search":
         arr_search(settings, app, target["search_ids"])
         message = f"Asked {app} to search for {title} now."
+    elif action in ("approve", "reject"):
+        pulsarr_decide(settings, target["approval_id"], action == "approve")
+        message = (f"Approved {title} in Pulsarr. It's being sent to {app}." if action == "approve"
+                   else f"Rejected {title} in Pulsarr.")
     elif action == "retry_import":
         with DB_LOCK:
             db.execute("UPDATE imports SET last_attempt=0 WHERE signature=?", (target["signature"],))
@@ -4808,6 +4981,7 @@ def main():
             scan_category("Movies", busy)
             scan_category("TV", busy)
             process_pending_imports()
+            check_disk_space()
             check_problems()
         except Exception as exc:
             log(f"Scan-cycle error: {exc}")

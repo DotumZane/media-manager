@@ -18,7 +18,7 @@ const settingNames = [
   "input_path", "quarantine_path", "clamav_host", "clamav_port",
   "clamav_scan_root", "clamav_timeout", "radarr_url", "radarr_api_key", "radarr_import_root",
   "sonarr_url", "sonarr_api_key", "sonarr_import_root", "scan_interval",
-  "settle_seconds", "import_retry_seconds", "vpn_check_container",
+  "settle_seconds", "import_retry_seconds", "min_free_gb", "vpn_check_container",
   "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
   "notify_after_minutes", "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
   "plex_url", "plex_token", "prowlarr_url", "prowlarr_api_key", "pulsarr_url", "pulsarr_api_key",
@@ -134,6 +134,11 @@ const pages = {
     kicker: "SETUP / NOTIFICATIONS",
     title: "Notifications",
     description: "Choose when Media Manager sends Unraid notifications.",
+  },
+  backup: {
+    kicker: "SETUP / BACKUP",
+    title: "Backup",
+    description: "Save your settings to a file, or restore them from one.",
   },
   "vpn-guard": {
     kicker: "SETUP / VPN GUARD",
@@ -963,11 +968,58 @@ async function loadDownloads() {
 
 document.querySelector("#downloads-all").addEventListener("change", loadDownloads);
 
+// ---- Backup and restore ----
+document.querySelector("#backup-download").addEventListener("click", () => {
+  const secrets = document.querySelector("#backup-secrets").checked ? "1" : "0";
+  window.location.assign(`/api/backup?secrets=${secrets}`);
+});
+
+const restoreFile = document.querySelector("#restore-file");
+const restoreButton = document.querySelector("#restore-run");
+const restoreResult = document.querySelector("#result-restore");
+restoreFile.addEventListener("change", () => {
+  restoreButton.disabled = !restoreFile.files.length;
+  restoreResult.textContent = "";
+  restoreResult.className = "test-result";
+});
+restoreButton.addEventListener("click", async () => {
+  const file = restoreFile.files[0];
+  if (!file) return;
+  if (!window.confirm("Replace all current settings with the ones in this backup?\n\nPasswords and keys that aren't in the backup keep their current values.")) return;
+  restoreButton.disabled = true;
+  restoreResult.textContent = "Restoring…";
+  restoreResult.className = "test-result";
+  try {
+    let backup;
+    try {
+      backup = JSON.parse(await file.text());
+    } catch {
+      throw new Error("That file isn't a Media Manager settings backup.");
+    }
+    await requestJSON("/api/restore", backup);
+    await loadSettings();
+    restoreResult.textContent = "Settings restored.";
+    restoreResult.className = "test-result success";
+    checkSavedSetup();
+  } catch (error) {
+    restoreResult.textContent = error.message;
+    restoreResult.className = "test-result error";
+  } finally {
+    restoreButton.disabled = !restoreFile.files.length;
+  }
+});
+
 // ---- Controls (pause, remove, search, …) ----
 const ACTIONS = {
   pause: { label: "Pause" },
   resume: { label: "Resume" },
   search: { label: "Search now" },
+  approve: { label: "Approve" },
+  reject: {
+    label: "Reject",
+    danger: true,
+    confirm: (title) => `Reject the request for “${title}” in Pulsarr?\n\nIt won't be sent to Radarr or Sonarr.`,
+  },
   retry_import: { label: "Retry import" },
   plex_scan: { label: () => `Scan ${mediaServer}` },
   remove_retry: {
@@ -1129,6 +1181,15 @@ function dashReadyRow(item) {
   return row;
 }
 
+function dashSoonRow(item) {
+  const row = document.createElement("article");
+  row.className = "dash-ready-row dash-soon-row";
+  row.append(createTextElement("strong", "", item.title),
+    createTextElement("small", "", [item.requested_by && `for ${item.requested_by}`, item.app,
+      item.since && `added ${clockTime(item.since)}`].filter(Boolean).join(" · ")));
+  return row;
+}
+
 function setDashList(listId, cardId, items, render, emptyId) {
   const list = document.querySelector(listId);
   list.replaceChildren(...items.map(render));
@@ -1154,13 +1215,15 @@ async function loadDashboard() {
       ...requests.filter((item) => item.level === "warning"),
     ];
     const progress = items.filter((item) => !item.finished && !["error", "warning"].includes(item.level));
-    const waiting = requests.filter((item) => item.level !== "warning");
+    const waiting = requests.filter((item) => item.level !== "warning" && !item.coming_soon);
+    const soon = requests.filter((item) => item.level !== "warning" && item.coming_soon);
     const ready = items.filter((item) => item.finished && item.level !== "error" && nowSeconds - item.finished_at < day)
       .sort((a, b) => b.finished_at - a.finished_at);
 
     setDashList("#dash-attention", "#dash-attention-card", attention, (item) => dashRow(item, plexOn));
     setDashList("#dash-progress", null, progress, (item) => dashRow(item, plexOn), "#dash-progress-empty");
     setDashList("#dash-requests", "#dash-requests-card", waiting, (item) => dashRow(item, plexOn));
+    setDashList("#dash-soon", "#dash-soon-card", soon, dashSoonRow);
     setDashList("#dash-ready", "#dash-ready-card", ready, dashReadyRow);
 
     const indexerProblems = (data.indexers && data.indexers.failing) || [];
@@ -1178,6 +1241,14 @@ async function loadDashboard() {
         seed.upload_speed ? `↑ ${formatBytes(seed.upload_speed)}/s` : "uploading nothing right now",
         seed.uploaded && `${formatBytes(seed.uploaded)} uploaded`].filter(Boolean).join(" · ");
     }
+
+    const diskLine = document.querySelector("#dash-disk");
+    const disks = data.disks || [];
+    const minFree = Number(document.querySelector('[name="min_free_gb"]').value || 0) * 1024 ** 3;
+    diskLine.hidden = !disks.length;
+    diskLine.classList.toggle("failing", disks.some((disk) => minFree && disk.free < minFree));
+    diskLine.textContent = "Free space: " + disks.map((disk) =>
+      `${formatBytes(disk.free)} of ${formatBytes(disk.total)} (${disk.label})`).join(" · ");
 
     const indexers = document.querySelector("#dash-indexers");
     if (data.indexers) {

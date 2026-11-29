@@ -49,6 +49,9 @@
             <button class="nav-item" type="button" data-page-target="notifications" aria-current="false">
               <span class="nav-icon" aria-hidden="true">◔</span><span class="nav-label">Notifications</span>
             </button>
+            <button class="nav-item" type="button" data-page-target="backup" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">⇩</span><span class="nav-label">Backup</span>
+            </button>
           </div>
           <div class="nav-group" data-nav-group>
             <div class="nav-caption">LIBRARY</div>
@@ -164,6 +167,13 @@
                   </label>
                 </div>
                 <div class="field-tip"><span aria-hidden="true">↗</span> Keep downloads and quarantine under the same mounted data folder to allow hardlinks.</div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Warn when free space drops below</span>
+                    <div class="input-suffix"><input name="min_free_gb" type="number" min="0" max="1000000" required /><span>GB</span></div>
+                    <small>Checks the disk under each folder. Shows as a problem (and a notification, if they're on). 0 turns it off.</small>
+                  </label>
+                </div>
                 <div class="card-actions">
                   <div class="action-group">
                     <button class="button button-secondary" type="button" data-test="paths">Check folders</button>
@@ -734,6 +744,7 @@
                       <li>ClamAV can't scan downloads</li>
                       <li>A download is stalled or has an error in your download client</li>
                       <li>Prowlarr's indexers are failing</li>
+                      <li>A download or quarantine disk is running out of space (set the limit on the Folders page)</li>
                       <li>…and again when each problem is fixed</li>
                     </ul>
                   </div>
@@ -747,6 +758,42 @@
                   <div class="action-group">
                     <button class="button button-secondary" type="button" id="notify-test">Send test notification</button>
                     <span class="test-result" id="result-notify" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-page" data-settings-page="backup" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">⇩</div>
+                  <div><h2>Back up settings</h2><p>Download every setting as a file, so a new or rebuilt container can be set up again in one step.</p></div>
+                </div>
+                <label class="toggle-field">
+                  <input id="backup-secrets" type="checkbox" checked />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Include passwords and API keys</strong><small>Makes a full restore possible, but anyone with the file can use them. Keep it somewhere private. Turn this off to leave them out; a restore then keeps whatever is already saved.</small></span>
+                </label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" id="backup-download">Download backup</button>
+                  </div>
+                </div>
+              </div>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">⇧</div>
+                  <div><h2>Restore settings</h2><p>Replace the current settings with the ones in a backup file. Downloads, history and activity aren't affected.</p></div>
+                </div>
+                <label class="field">
+                  <span>Backup file</span>
+                  <input id="restore-file" type="file" accept="application/json,.json" />
+                  <small>A media-manager-settings-….json file from the button above.</small>
+                </label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" id="restore-run" disabled>Restore settings</button>
+                    <span class="test-result" id="result-restore" aria-live="polite"></span>
                   </div>
                 </div>
               </div>
@@ -778,6 +825,11 @@
               <div class="dash-list" id="dash-requests"></div>
             </div>
 
+            <div class="activity-card dash-card" id="dash-soon-card" hidden>
+              <div class="dash-card-head"><h2>Coming soon</h2><small>Not out yet, Radarr searches on release</small></div>
+              <div class="dash-list" id="dash-soon"></div>
+            </div>
+
             <div class="activity-card dash-card" id="dash-ready-card" hidden>
               <div class="dash-card-head"><h2>Finished today</h2></div>
               <div class="dash-list" id="dash-ready"></div>
@@ -785,6 +837,7 @@
 
             <p class="dash-indexers dash-seeding" id="dash-seeding" hidden></p>
             <p class="dash-indexers" id="dash-indexers" hidden></p>
+            <p class="dash-indexers dash-disk" id="dash-disk" hidden></p>
           </section>
 
           <section class="settings-page" data-settings-page="downloads" hidden>

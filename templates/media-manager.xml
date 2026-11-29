@@ -24,6 +24,12 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.14.0 (2026-11-29)
+- Low disk space warning: a problem (and notification) when the downloads or quarantine disk drops below a limit you set on the Folders page (default 50 GB). The dashboard shows how much space is left.
+- Coming soon: movies that aren't released yet move out of "Waiting for a release" into their own list.
+- Pulsarr approvals: requests waiting in Pulsarr's approval queue show under Needs attention with Approve and Reject buttons.
+- Backup: download all settings as a file (with or without passwords and keys) and restore them from the new Backup page.
+
 ### 1.13.0 (2026-11-29)
 - Seeding: finished torrents show whether they're still seeding, with ratio, amount uploaded, upload speed and seeding time (qBittorrent, Transmission and Deluge). The dashboard adds a line with how many torrents are seeding and the total upload speed.
 
