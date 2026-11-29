@@ -650,6 +650,7 @@ form.addEventListener("submit", async (event) => {
     form.elements.clear_radarr_api_key.checked = false;
     form.elements.clear_sonarr_api_key.checked = false;
     savedSignature = signature();
+    checkSavedSetup();
     updateDirtyState();
     setSaveState("Changes saved", "");
   } catch (error) {
@@ -680,5 +681,35 @@ for (const button of document.querySelectorAll("[data-test]")) {
   });
 }
 
+// Folders and Scanner dots: a live check of the saved settings.
+const setupChecks = [
+  { test: "paths", dot: "#folders-nav-status", good: "Folders are readable and writable" },
+  { test: "clamav", dot: "#scanner-nav-status", good: "ClamAV is responding" },
+];
+
+async function checkSavedSetup() {
+  for (const check of setupChecks) {
+    const dot = document.querySelector(check.dot);
+    let ok = false;
+    let message = "";
+    try {
+      const response = await requestJSON("/api/test/" + check.test, {});
+      ok = Boolean(response.ok);
+      message = response.details
+        ? response.details.filter((item) => !item.ok).map((item) => item.message).join(" ")
+        : response.message;
+    } catch (error) {
+      message = error.message;
+    }
+    dot.classList.toggle("ready", ok);
+    dot.classList.toggle("problem", !ok);
+    const label = ok ? check.good : message || "Check failed";
+    dot.setAttribute("aria-label", label);
+    dot.title = label;
+  }
+}
+
+window.setInterval(checkSavedSetup, 60000);
+
 showPage("folders");
-loadSettings();
+loadSettings().then(checkSavedSetup);
