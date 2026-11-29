@@ -479,3 +479,15 @@ button { cursor: pointer; }
   .dash-step small { display: none; }
   .dash-ready-row { flex-direction: column; gap: 3px; }
 }
+
+/* Controls */
+.item-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
+.item-action { padding: 5px 10px; border: 1px solid #d7e0d9; border-radius: 6px; background: #fff; color: #34413a; font-size: 11px; font-weight: 600; }
+.item-action:hover:not(:disabled) { border-color: #9fb8a8; background: #f4f8f5; }
+.item-action.danger { color: #9a4a42; }
+.item-action.danger:hover:not(:disabled) { border-color: #e0b3ad; background: #fff5f4; }
+.item-action:disabled { opacity: .55; cursor: default; }
+.toast { position: fixed; right: 24px; bottom: 24px; z-index: 20; max-width: min(440px, calc(100vw - 32px)); padding: 12px 16px; border-radius: 9px; color: #fff; font-size: 13px; line-height: 1.45; box-shadow: 0 12px 32px rgba(20,30,25,.22); }
+.toast.success { background: #2f6b55; }
+.toast.error { background: #a3483f; }
+@media (max-width: 700px) { .toast { right: 16px; left: 16px; bottom: 16px; max-width: none; } }

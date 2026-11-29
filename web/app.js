@@ -832,6 +832,8 @@ function renderDownload(item) {
   const timeline = timelineText(item.timeline || {});
   if (timeline) card.append(createTextElement("small", "download-timeline", timeline));
   for (const message of item.messages) card.append(createTextElement("small", "download-message", message));
+  const actions = actionBar(item);
+  if (actions) card.append(actions);
   return card;
 }
 
@@ -864,6 +866,67 @@ async function loadDownloads() {
 }
 
 document.querySelector("#downloads-all").addEventListener("change", loadDownloads);
+
+// ---- Controls (pause, remove, search, …) ----
+const ACTIONS = {
+  pause: { label: "Pause" },
+  resume: { label: "Resume" },
+  search: { label: "Search now" },
+  retry_import: { label: "Retry import" },
+  plex_scan: { label: "Scan Plex" },
+  remove_retry: {
+    label: "Remove & find another",
+    confirm: (title) => `Remove “${title}” and look for a different release?\n\nIt's removed from Radarr/Sonarr and qBittorrent (with its downloaded data) and this release is blocked so it isn't grabbed again.`,
+  },
+  remove: {
+    label: "Remove",
+    danger: true,
+    confirm: (title) => `Remove “${title}” without searching again?\n\nIt's removed from Radarr/Sonarr and qBittorrent (with its downloaded data) and this release is blocked. Nothing new is searched for until Radarr/Sonarr's next search.`,
+  },
+};
+let toastTimer = null;
+
+function showToast(message, ok) {
+  const toast = document.querySelector("#toast");
+  toast.textContent = message;
+  toast.className = "toast " + (ok ? "success" : "error");
+  toast.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => { toast.hidden = true; }, ok ? 5000 : 9000);
+}
+
+function refreshLists() {
+  if (activePage === "dashboard") loadDashboard();
+  if (activePage === "downloads") loadDownloads();
+}
+
+function actionBar(item) {
+  const names = (item.actions || []).filter((name) => ACTIONS[name]);
+  if (!names.length) return null;
+  const bar = document.createElement("div");
+  bar.className = "item-actions";
+  for (const name of names) {
+    const action = ACTIONS[name];
+    const button = createTextElement("button", "item-action" + (action.danger ? " danger" : ""), action.label);
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      const title = item.title || item.release || "this download";
+      if (action.confirm && !window.confirm(action.confirm(title))) return;
+      for (const other of bar.querySelectorAll("button")) other.disabled = true;
+      button.textContent = "Working…";
+      try {
+        const response = await requestJSON("/api/action", { action: name, key: item.key });
+        showToast(response.message, response.ok);
+      } catch (error) {
+        showToast(error.message, false);
+      } finally {
+        refreshLists();
+      }
+    });
+    bar.append(button);
+  }
+  return bar;
+}
 
 // ---- Dashboard ----
 const PIPELINE = [
@@ -941,6 +1004,8 @@ function dashRow(item, plexOn) {
     row.append(createTextElement("p", "dash-row-status", item.status));
   }
   for (const message of item.messages || []) row.append(createTextElement("small", "download-message", message));
+  const actions = actionBar(item);
+  if (actions) row.append(actions);
   return row;
 }
 

@@ -232,6 +232,21 @@ Media Manager opens on the **Dashboard**: one place to see everything on its way
 
 It updates every few seconds while it's open. Click **All downloads →** for the full detail on the Downloads page.
 
+### Controls
+
+Buttons on each item on the Dashboard and Downloads pages let you act without opening the other apps. Only the ones that make sense right now are shown:
+
+| Button | What it does |
+|---|---|
+| **Pause / Resume** | Pauses or resumes the torrent in qBittorrent. |
+| **Remove & find another** | Removes the download from Radarr/Sonarr and qBittorrent (including its downloaded data), blocks that release, and searches for a different one. Use it for stalled or bad downloads. |
+| **Remove** | Same, but doesn't search again. |
+| **Search now** | Asks Radarr/Sonarr to search for a requested movie or aired episode right away. |
+| **Retry import** | Tries a waiting or refused import again on the next check, instead of waiting for the next retry. |
+| **Scan Plex** | Asks Plex to scan your movie or TV libraries when something was imported but hasn't shown up. |
+
+Removing always asks first. Every action is written to the Event log. Files are only ever removed through Radarr/Sonarr and qBittorrent, never by Media Manager itself.
+
 ### Prowlarr (optional)
 
 Connect Prowlarr to be warned when indexers are failing, which is usually why nothing new is being found:

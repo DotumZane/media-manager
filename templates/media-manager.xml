@@ -24,6 +24,9 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.9.0 (2026-11-29)
+- Controls on the Dashboard and Downloads pages: Pause/Resume in qBittorrent, Remove &amp; find another (blocks the release and searches again), Remove, Search now, Retry import and Scan Plex. Removing asks first, and every action is logged.
+
 ### 1.8.0 (2026-11-29)
 - Dashboard: Media Manager now opens on a dashboard showing everything on its way with its current step and progress, what needs attention, what's waiting for a release and what finished today.
 - Requested step: movies added to Radarr and episodes that aired recently but haven't downloaded are listed, with a warning when nothing has been found after a while.

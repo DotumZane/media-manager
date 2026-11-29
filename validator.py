@@ -1561,6 +1561,21 @@ class SetupHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "status": read_vpn_status()})
                 return
 
+            if path == "/api/action":
+                with CONFIG_LOCK:
+                    settings = dict(CONFIG)
+                if not isinstance(payload, dict):
+                    raise ValueError("Send the action as a JSON object.")
+                try:
+                    message = run_action(settings, payload.get("action"), payload.get("key"))
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    self.send_json(200, {"ok": False, "message": f"Couldn't do that: {service_error_text(exc)}"})
+                    return
+                self.send_json(200, {"ok": True, "message": message})
+                return
+
             candidate = request_settings(payload)
             if path == "/api/test/paths":
                 result = test_paths(candidate)
@@ -2393,15 +2408,15 @@ def qbit_login(settings):
     return "; ".join(f"{name}={morsel.value}" for name, morsel in cookie.items())
 
 
-def qbit_get(settings, path, use_cache=True):
-    """GET a qBittorrent API path, signing in when needed."""
+def qbit_get(settings, path, use_cache=True, data=None):
+    """GET (or, with data, POST) a qBittorrent API path, signing in when needed."""
     if not settings["qbittorrent_url"]:
         raise SetupMissing("qBittorrent isn't set up yet.")
     key = (settings["qbittorrent_url"], settings["qbittorrent_username"], settings["qbittorrent_password"])
     with QBIT_LOCK:
         cookie = QBIT_SESSION["cookie"] if use_cache and QBIT_SESSION["key"] == key else ""
         try:
-            return qbit_call(settings, path, cookie=cookie)[0]
+            return qbit_call(settings, path, data, cookie=cookie)[0]
         except HTTPError as exc:
             if exc.code not in (401, 403):
                 raise
@@ -2415,7 +2430,7 @@ def qbit_get(settings, path, use_cache=True):
             raise
         QBIT_LOGIN_FAILURE.update(key=None, until=0, error="")
         try:
-            result = qbit_call(settings, path, cookie=cookie)[0]
+            result = qbit_call(settings, path, data, cookie=cookie)[0]
         except HTTPError as exc:
             if exc.code not in (401, 403):
                 raise
@@ -2498,13 +2513,13 @@ def media_manager_results():
     with DB_LOCK:
         rows = db.execute(
             """
-            SELECT j.job, j.result, j.timestamp, i.state, i.last_error, i.note, i.imported_at
+            SELECT j.job, j.result, j.timestamp, i.state, i.last_error, i.note, i.imported_at, j.signature
             FROM jobs AS j LEFT JOIN imports AS i ON i.signature = j.signature
             ORDER BY j.timestamp
             """
         ).fetchall()
     results = {}
-    for job, result, timestamp, state, error, note, imported_at in rows:
+    for job, result, timestamp, state, error, note, imported_at, signature in rows:
         name = job.split("/", 1)[-1]
         try:
             checked_at = datetime.fromisoformat(timestamp).timestamp()
@@ -2512,7 +2527,7 @@ def media_manager_results():
             checked_at = 0
         results[name] = {"job": job, "result": result, "timestamp": timestamp, "checked_at": checked_at,
                          "import_state": state, "import_error": error or "", "import_note": note or "",
-                         "imported_at": imported_at or 0}
+                         "imported_at": imported_at or 0, "signature": signature}
     return results
 
 
@@ -2521,7 +2536,7 @@ def new_download(key):
         "key": key, "title": "", "release": "", "name": "", "app": "", "episodes": [], "quality": "",
         "indexer": "", "size": 0, "progress": 0.0, "speed": 0, "eta": None,
         "added": 0, "completed": 0, "client": "", "client_state": "", "messages": [],
-        "has_torrent": False, "match": {},
+        "has_torrent": False, "match": {}, "queue_ids": [], "wanted_ids": [],
     }
 
 
@@ -2543,6 +2558,8 @@ def collect_live(settings):
             key = download_id or f"{app}:{record.get('id')}"
             item = items.setdefault(key, new_download(key))
             item["app"] = app
+            if isinstance(record.get("id"), int) and record["id"] not in item["queue_ids"]:
+                item["queue_ids"].append(record["id"])
             if app == "Radarr":
                 movie = record.get("movie") or {}
                 year = movie.get("year")
@@ -2782,11 +2799,16 @@ def build_downloads(settings, include_all=False, now=None, with_requests=False):
     output, matches = [], {}
     for key, item in items.items():
         mm = match_result(results, (item["name"], item["release"]))
-        output.append(describe_download(item, mm, now, history.get(key), plex_on))
+        described = describe_download(item, mm, now, history.get(key), plex_on)
+        register_download(described, item, mm, settings)
+        output.append(described)
         matches[key] = item["match"] or (history.get(key) or {}).get("match_info")
     for key, hist in history.items():
         if key not in items:
-            output.append(describe_history(hist, match_result(results, (hist.get("release"),)), now, plex_on))
+            mm = match_result(results, (hist.get("release"),))
+            described = describe_history(hist, mm, now, plex_on)
+            register_download(described, None, mm, settings)
+            output.append(described)
             matches[key] = hist.get("match_info")
 
     pulsarr_items, pulsarr_error = pulsarr_requests(settings, now)
@@ -3245,7 +3267,7 @@ def radarr_wanted(settings, now):
         added = iso_seconds(movie.get("added"))
         if not added or now - added > RECENT_REQUEST_SECONDS:
             continue
-        wanted.append({"title": movie.get("title") or "", "year": movie.get("year"), "added": added,
+        wanted.append({"id": movie.get("id"), "title": movie.get("title") or "", "year": movie.get("year"), "added": added,
                        "available": bool(movie.get("isAvailable", True))})
     return wanted
 
@@ -3263,7 +3285,7 @@ def sonarr_wanted(settings, now):
         if not aired or aired > now:
             continue
         series = episode.get("series") or {}
-        wanted.append({"title": series.get("title") or episode.get("seriesTitle") or "",
+        wanted.append({"id": episode.get("id"), "title": series.get("title") or episode.get("seriesTitle") or "",
                        "season": episode.get("seasonNumber"), "episode": episode.get("episodeNumber"),
                        "aired": aired})
     return wanted
@@ -3292,7 +3314,7 @@ def arr_wanted(app, settings, now):
 def new_request(key, title, app, since):
     return {"key": key, "kind": "request", "title": title, "app": app, "episodes": [], "episode_count": 0,
             "requested_by": "", "requested_at": since, "level": "waiting", "status": "", "since": since,
-            "headline": "Searching"}
+            "headline": "Searching", "search_ids": [], "actions": []}
 
 
 def build_requests(settings, live_items, pulsarr_items, now):
@@ -3316,6 +3338,8 @@ def build_requests(settings, live_items, pulsarr_items, now):
             continue
         title = f"{movie['title']} ({movie['year']})" if movie.get("year") else movie["title"]
         entry = new_request(f"request:movie:{key[1]}", title, "Radarr", movie["added"])
+        if isinstance(movie.get("id"), int) and movie["available"]:
+            entry["search_ids"] = [movie["id"]]
         if not movie["available"]:
             entry["headline"] = "Not released yet"
             entry["status"] = "Not released yet. Radarr will search once it's out."
@@ -3338,6 +3362,8 @@ def build_requests(settings, live_items, pulsarr_items, now):
         entry = entries.get(key)
         if entry is None:
             entry = entries[key] = new_request(f"request:show:{key[1]}", episode["title"], "Sonarr", episode["aired"])
+        if isinstance(episode.get("id"), int):
+            entry["search_ids"].append(episode["id"])
         if isinstance(pair[0], int) and isinstance(pair[1], int):
             label = f"S{pair[0]:02d}E{pair[1]:02d}"
             if label not in entry["episodes"]:
@@ -3381,6 +3407,7 @@ def build_requests(settings, live_items, pulsarr_items, now):
 
     output = list(entries.values())
     for entry in output:
+        register_request(entry)
         entry["episode_count"] = len(entry["episodes"])
         entry["episodes"] = entry["episodes"][:12]
     output.sort(key=lambda e: (0 if e["level"] == "warning" else 1, -(e["since"] or 0)))
@@ -3419,6 +3446,165 @@ def build_dashboard(settings, now=None):
     data["plex"] = plex_enabled(settings)
     data["requests_on"] = bool(settings.get("radarr_url") or settings.get("sonarr_url") or pulsarr_enabled(settings))
     return data
+
+
+# ---- controls: pause, resume, remove, search, retry, Plex scan ----
+#
+# The page only sends an item's key and the action's name. What the key
+# points at (torrent hash, Radarr/Sonarr queue ids, import signature) is
+# looked up here, from the last time the downloads were listed.
+
+ACTION_LOCK = threading.Lock()
+ACTION_TARGETS = {}
+PAUSED_STATES = {"pausedDL", "stoppedDL", "pausedUP", "stoppedUP"}
+RETRYABLE_IMPORTS = ("PENDING", "QUEUED", "RETRY", "BLOCKED")
+
+
+def download_actions(described, item, mm, settings):
+    stages = described["stages"]
+    actions = []
+    if item and item["has_torrent"] and settings.get("qbittorrent_url") and stages.get("downloading") != "done":
+        actions.append("resume" if item["client_state"] in PAUSED_STATES else "pause")
+    if item and item["queue_ids"] and item["app"] and stages.get("imported") != "done":
+        actions += ["remove_retry", "remove"]
+    if mm and mm.get("signature") and mm.get("import_state") in RETRYABLE_IMPORTS:
+        actions.append("retry_import")
+    if stages.get("plex") in ("current", "warning"):
+        actions.append("plex_scan")
+    return actions
+
+
+def register_download(described, item, mm, settings):
+    described["actions"] = download_actions(described, item, mm, settings)
+    target = {
+        "title": described["title"] or described["release"] or "this download",
+        "actions": described["actions"], "app": described["app"],
+        "hash": item["key"] if item and item["has_torrent"] else "",
+        "queue_ids": list(item["queue_ids"]) if item else [],
+        "signature": (mm or {}).get("signature") or "",
+        "history_key": described["key"],
+    }
+    with ACTION_LOCK:
+        ACTION_TARGETS[described["key"]] = target
+
+
+def register_request(entry):
+    ids = entry.pop("search_ids", [])
+    entry["actions"] = ["search"] if ids else []
+    with ACTION_LOCK:
+        ACTION_TARGETS[entry["key"]] = {"title": entry["title"], "actions": entry["actions"],
+                                        "app": entry["app"], "search_ids": ids}
+
+
+def arr_request(settings, app, method, path, body=None):
+    prefix = app.lower()
+    base, key = settings.get(f"{prefix}_url"), settings.get(f"{prefix}_api_key")
+    if not base or not key:
+        raise SetupMissing(f"{app} isn't set up yet.")
+    request = urllib.request.Request(
+        base + path, method=method,
+        data=json.dumps(body).encode("utf-8") if body is not None else None,
+        headers={"X-Api-Key": key, "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return response.read()
+
+
+def qbit_toggle(settings, torrent_hash, action):
+    """qBittorrent 5 calls it stop/start; older versions pause/resume."""
+    new, old = {"pause": ("stop", "pause"), "resume": ("start", "resume")}[action]
+    try:
+        qbit_get(settings, f"/api/v2/torrents/{new}", data={"hashes": torrent_hash})
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        qbit_get(settings, f"/api/v2/torrents/{old}", data={"hashes": torrent_hash})
+
+
+def arr_remove(settings, app, queue_ids, search_again):
+    """Remove from the queue and the download client, and blocklist the release
+    so it isn't grabbed again. With search_again, look for a different one."""
+    query = f"removeFromClient=true&blocklist=true&skipRedownload={'false' if search_again else 'true'}"
+    removed = False
+    for queue_id in queue_ids:
+        try:
+            arr_request(settings, app, "DELETE", f"/api/v3/queue/{int(queue_id)}?{query}")
+            removed = True
+        except HTTPError as exc:
+            if exc.code != 404:  # already gone with the rest of a season pack
+                raise
+    if not removed:
+        raise ValueError(f"{app} no longer has this download in its queue.")
+
+
+def arr_search(settings, app, ids):
+    body = ({"name": "MoviesSearch", "movieIds": ids} if app == "Radarr"
+            else {"name": "EpisodeSearch", "episodeIds": ids})
+    arr_request(settings, app, "POST", "/api/v3/command", body)
+
+
+def plex_scan(settings, app):
+    if not plex_enabled(settings):
+        raise SetupMissing("Plex isn't set up yet.")
+    wanted = {"Radarr": "movie", "Sonarr": "show"}.get(app)
+    sections = plex_get(settings, "/library/sections").get("MediaContainer", {}).get("Directory", [])
+    scanned = 0
+    for section in sections:
+        if section.get("key") is not None and (wanted is None or section.get("type") == wanted):
+            plex_get(settings, f"/library/sections/{quote(str(section['key']))}/refresh")
+            scanned += 1
+    if not scanned:
+        raise ValueError("Plex has no matching library to scan.")
+    return scanned
+
+
+def run_action(settings, action, key):
+    """Do one control action; returns a short message for the page and the log."""
+    if not isinstance(action, str) or not isinstance(key, str) or not key:
+        raise ValueError("Choose a download and an action.")
+    with ACTION_LOCK:
+        target = ACTION_TARGETS.get(key)
+    if target is None:
+        build_downloads(settings, with_requests=True)
+        with ACTION_LOCK:
+            target = ACTION_TARGETS.get(key)
+    if target is None:
+        raise ValueError("That item isn't listed any more. The page will refresh.")
+    if action not in target["actions"]:
+        raise ValueError("That isn't available for this item right now. The page will refresh.")
+    title, app = target["title"], target["app"]
+
+    if action in ("pause", "resume"):
+        qbit_toggle(settings, target["hash"], action)
+        message = f"{'Paused' if action == 'pause' else 'Resumed'} {title} in qBittorrent."
+    elif action == "remove_retry":
+        arr_remove(settings, app, target["queue_ids"], search_again=True)
+        message = f"Removed {title} and blocked that release. {app} is searching for another one."
+    elif action == "remove":
+        arr_remove(settings, app, target["queue_ids"], search_again=False)
+        message = f"Removed {title} from {app} and qBittorrent. That release won't be grabbed again."
+    elif action == "search":
+        arr_search(settings, app, target["search_ids"])
+        message = f"Asked {app} to search for {title} now."
+    elif action == "retry_import":
+        with DB_LOCK:
+            db.execute("UPDATE imports SET last_attempt=0 WHERE signature=?", (target["signature"],))
+            db.commit()
+        message = f"Retrying the import of {title} on the next check."
+    elif action == "plex_scan":
+        count = plex_scan(settings, app)
+        history = load_history().get(target["history_key"])
+        if history:
+            # Look for it again about a minute from now.
+            history["plex_checked_at"] = time.time() - PLEX_CHECK_SECONDS + 60
+            save_history(history)
+        message = f"Asked Plex to scan {count} librar{'y' if count == 1 else 'ies'} for {title}."
+    else:
+        raise ValueError("Unknown action.")
+    with ACTION_LOCK:
+        ACTION_TARGETS.pop(key, None)
+    log(f"ACTION: {message}")
+    return message
 
 
 def process_pending_imports():
