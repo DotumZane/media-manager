@@ -4431,7 +4431,49 @@ def process_pending_imports():
     update_blocked_problem()
 
 
-def process_job(category, entry):
+# ---- still downloading? ----
+#
+# Files that stop changing for a couple of minutes aren't always finished:
+# a stalled or slow torrent (especially with pre-allocated files) looks
+# exactly the same. So before checking anything, ask the download clients
+# what they're still working on.
+
+INCOMPLETE_SUFFIXES = (".!qb", ".part", ".!ut", ".crdownload", ".tmp")
+UNSURE_SETTLE_SECONDS = 30 * 60
+BUSY_STATES = {"postProcessing", "checkingDL", "checkingUP", "checkingResumeData", "moving", "metaDL",
+               "forcedMetaDL", "allocating"}
+CLIENT_DOUBT_LOGGED = {"at": 0}
+
+
+def downloads_in_progress(settings):
+    """(lowercased names of downloads that aren't finished, whether every
+    connected client answered)."""
+    names, answered = set(), True
+    for client in DOWNLOAD_CLIENTS:
+        if not client["enabled"](settings):
+            continue
+        try:
+            downloads = client["list"](settings)
+        except Exception:
+            answered = False
+            continue
+        for item in downloads:
+            name = str(item.get("name") or "").strip().lower()
+            if name and ((item.get("progress") or 0) < 1 or item.get("state") in BUSY_STATES):
+                names.add(name)
+    return names, answered
+
+
+def still_downloading(entry, files, busy):
+    if any(p.name.lower().endswith(INCOMPLETE_SUFFIXES) for p in files):
+        return True
+    if not busy:
+        return False
+    names, _ = busy
+    return entry.name.lower() in names or entry.stem.lower() in names
+
+
+def process_job(category, entry, busy=None):
 
     files = get_files(entry)
 
@@ -4443,10 +4485,15 @@ def process_job(category, entry):
         for p in files
     )
 
+    # If a download client couldn't be asked, wait much longer to be safe.
+    settle = SETTLE_SECONDS if busy is None or busy[1] else max(SETTLE_SECONDS, UNSURE_SETTLE_SECONDS)
     if (
         time.time() - newest
-        < SETTLE_SECONDS
+        < settle
     ):
+        return
+
+    if still_downloading(entry, files, busy):
         return
 
     signature = job_signature(
@@ -4648,7 +4695,7 @@ def process_job(category, entry):
     )
 
 
-def scan_category(category):
+def scan_category(category, busy=None):
 
     root = INPUT / category
 
@@ -4662,7 +4709,8 @@ def scan_category(category):
         try:
             process_job(
                 category,
-                entry
+                entry,
+                busy
             )
 
         except Exception as exc:
@@ -4713,8 +4761,15 @@ def main():
 
     while True:
         try:
-            scan_category("Movies")
-            scan_category("TV")
+            with CONFIG_LOCK:
+                settings = dict(CONFIG)
+            busy = downloads_in_progress(settings)
+            if not busy[1] and time.time() - CLIENT_DOUBT_LOGGED["at"] > 3600:
+                CLIENT_DOUBT_LOGGED["at"] = time.time()
+                log("Couldn't ask the download client what's still downloading; "
+                    "waiting 30 minutes after files stop changing before checking them.")
+            scan_category("Movies", busy)
+            scan_category("TV", busy)
             process_pending_imports()
             check_problems()
         except Exception as exc:
