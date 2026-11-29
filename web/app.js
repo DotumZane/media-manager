@@ -456,18 +456,6 @@ function setKeyState(service, saved) {
   pill.textContent = saved ? "Key saved" : "Key not set";
   pill.classList.toggle("saved", saved);
   clear.hidden = !saved;
-  updateNavStatus(key);
-}
-
-function updateNavStatus(key) {
-  const url = form.elements[key + "_url"].value.trim();
-  const enteredKey = form.elements[key + "_api_key"].value.trim();
-  const savedKey = document.querySelector("#" + key + "-key-state").classList.contains("saved");
-  const removingKey = form.elements["clear_" + key + "_api_key"].checked;
-  const ready = Boolean(url && (enteredKey || (savedKey && !removingKey)));
-  const indicator = document.querySelector("#" + key + "-nav-status");
-  indicator.classList.toggle("ready", ready);
-  indicator.setAttribute("aria-label", ready ? key + " is configured" : key + " is not configured");
 }
 
 async function requestJSON(url, body) {
@@ -586,13 +574,9 @@ document.querySelector("#notify-test").addEventListener("click", async (event) =
 
 form.addEventListener("input", () => {
   updateDirtyState();
-  updateNavStatus("radarr");
-  updateNavStatus("sonarr");
 });
 form.addEventListener("change", (event) => {
   updateDirtyState();
-  updateNavStatus("radarr");
-  updateNavStatus("sonarr");
   if (event.target === form.elements.vpn_check_container) {
     updateCheckTargetNote();
     renderVpnContainers(vpnContainers);
@@ -682,28 +666,33 @@ for (const button of document.querySelectorAll("[data-test]")) {
 }
 
 // Folders and Scanner dots: a live check of the saved settings.
+// green = working, yellow ("warning") = set up but not connected,
+// red ("problem") = not set up or a folder problem.
 const setupChecks = [
-  { test: "paths", dot: "#folders-nav-status", good: "Folders are readable and writable" },
-  { test: "clamav", dot: "#scanner-nav-status", good: "ClamAV is responding" },
+  { test: "paths", dot: "#folders-nav-status", good: "Folders are readable and writable", failure: "problem" },
+  { test: "clamav", dot: "#scanner-nav-status", good: "ClamAV is responding", failure: "warning" },
+  { test: "radarr", dot: "#radarr-nav-status", good: "Connected to Radarr", failure: "warning" },
+  { test: "sonarr", dot: "#sonarr-nav-status", good: "Connected to Sonarr", failure: "warning" },
 ];
 
 async function checkSavedSetup() {
   for (const check of setupChecks) {
     const dot = document.querySelector(check.dot);
-    let ok = false;
+    let state = check.failure;
     let message = "";
     try {
       const response = await requestJSON("/api/test/" + check.test, {});
-      ok = Boolean(response.ok);
+      if (response.ok) state = "ready";
+      else if (response.configured === false) state = "problem";
       message = response.details
         ? response.details.filter((item) => !item.ok).map((item) => item.message).join(" ")
         : response.message;
     } catch (error) {
       message = error.message;
     }
-    dot.classList.toggle("ready", ok);
-    dot.classList.toggle("problem", !ok);
-    const label = ok ? check.good : message || "Check failed";
+    dot.classList.remove("ready", "warning", "problem");
+    dot.classList.add(state);
+    const label = state === "ready" ? check.good : message || "Check failed";
     dot.setAttribute("aria-label", label);
     dot.title = label;
   }

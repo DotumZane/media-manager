@@ -242,6 +242,10 @@ To send a notification, Media Manager briefly starts a helper container from its
 
 ### Health at a glance
 
+- **Sidebar dots** (checked every minute and after saving):
+  - **Folders:** green when the downloads folder is readable and the quarantine folder writable; red if not.
+  - **Scanner, Radarr, Sonarr:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
+  - **VPN Guard:** green when protected, yellow while waiting or checking, red when a check failed or apps were stopped.
 - **Top of the Media Manager page:** shows "Everything is working" (green), or the current problem and how long it has lasted (orange). It turns red if VPN Guard has stopped apps.
 - **Docker health check:** Docker marks Media Manager **unhealthy** when a problem has lasted past the notification delay, or when VPN Guard has stopped apps. Recent Unraid versions show this on the Docker page.
 

@@ -1062,7 +1062,7 @@ def test_arr_connection(app_name, candidate):
     base_url = candidate[f"{prefix}_url"]
     api_key = candidate[f"{prefix}_api_key"]
     if not base_url or not api_key:
-        return {"ok": False, "message": f"Enter the {app_name} URL and API key first."}
+        return {"ok": False, "configured": False, "message": f"Enter the {app_name} URL and API key first."}
 
     request = urllib.request.Request(
         f"{base_url}/api/v3/system/status",
