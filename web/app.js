@@ -846,6 +846,25 @@ function formatBytes(bytes) {
   return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
+function seedTime(seconds) {
+  if (!seconds) return "";
+  const hours = Math.floor(seconds / 3600);
+  if (hours >= 48) return `${Math.floor(hours / 24)} days`;
+  if (hours >= 1) return `${hours} h`;
+  return `${Math.max(1, Math.round(seconds / 60))} min`;
+}
+
+// "Seeding · ratio 0.42 · 405 MiB uploaded · ↑ 150 KiB/s · 3 h"
+function seedingText(seeding, short) {
+  if (!seeding) return "";
+  const ratio = `ratio ${seeding.ratio.toFixed(2)}`;
+  if (!seeding.active) return `Not seeding · ${ratio}`;
+  const speed = seeding.upload_speed ? `↑ ${formatBytes(seeding.upload_speed)}/s` : "";
+  if (short) return ["Seeding", ratio, speed].filter(Boolean).join(" · ");
+  return ["Seeding", ratio, seeding.uploaded && `${formatBytes(seeding.uploaded)} uploaded`, speed,
+    seeding.seconds && `for ${seedTime(seeding.seconds)}`].filter(Boolean).join(" · ");
+}
+
 function formatEta(seconds) {
   if (!seconds) return "";
   if (seconds < 60) return "under a minute left";
@@ -902,6 +921,9 @@ function renderDownload(item) {
   }
 
   card.append(createTextElement("p", "download-status", item.status));
+  if (item.seeding) {
+    card.append(createTextElement("small", "download-seeding" + (item.seeding.active ? " active" : ""), seedingText(item.seeding)));
+  }
   const timeline = timelineText(item.timeline || {});
   if (timeline) card.append(createTextElement("small", "download-timeline", timeline));
   for (const message of item.messages) card.append(createTextElement("small", "download-message", message));
@@ -1102,6 +1124,7 @@ function dashReadyRow(item) {
     : timeline.imported ? `Imported · ${clockTime(timeline.imported)}`
       : item.level === "error" ? item.status : `Finished · ${clockTime(item.finished_at)}`;
   const side = createTextElement("small", "", [item.requested_by && `for ${item.requested_by}`, when].filter(Boolean).join(" · "));
+  if (item.seeding) side.prepend(createTextElement("span", "dash-seed-tag" + (item.seeding.active ? " active" : ""), seedingText(item.seeding, true)));
   row.append(title, side);
   return row;
 }
@@ -1146,6 +1169,15 @@ async function loadDashboard() {
     document.querySelector("#dash-count-attention").textContent = attention.length + indexerProblems.length;
     document.querySelector("#dash-count-ready").textContent = ready.length;
     document.querySelector(".dash-stat.attention").classList.toggle("has-problems", attention.length + indexerProblems.length > 0);
+
+    const seedLine = document.querySelector("#dash-seeding");
+    const seed = data.seeding || { count: 0 };
+    seedLine.hidden = !seed.count;
+    if (seed.count) {
+      seedLine.textContent = [`Seeding ${seed.count} torrent${seed.count === 1 ? "" : "s"}`,
+        seed.upload_speed ? `↑ ${formatBytes(seed.upload_speed)}/s` : "uploading nothing right now",
+        seed.uploaded && `${formatBytes(seed.uploaded)} uploaded`].filter(Boolean).join(" · ");
+    }
 
     const indexers = document.querySelector("#dash-indexers");
     if (data.indexers) {

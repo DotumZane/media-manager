@@ -275,7 +275,8 @@ Media Manager opens on the **Dashboard**:
 - **Needs attention:** stalled or failed downloads, imports Radarr/Sonarr refuse (with their reason), and requests that still haven't been found after a couple of days.
 - **On the way:** each movie or show with a six-step bar, the step it's on, and the percentage, speed and time left while it downloads.
 - **Waiting for a release:** requested or recently aired titles that haven't been grabbed yet, including movies that aren't released yet.
-- **Finished today:** what was imported or became ready to watch.
+- **Finished today:** what was imported or became ready to watch, with whether each torrent is still seeding (ratio and upload speed).
+- **Seeding line:** how many torrents are seeding, the total upload speed and how much they've uploaded. It covers every finished torrent in your client, not just today's.
 - **Prowlarr line:** whether all indexers are working.
 
 It updates every few seconds while it's open.
@@ -285,6 +286,8 @@ It updates every few seconds while it's open.
 The **Downloads** page has the full detail for each download: release name, quality, size, indexer, who requested it, any warnings from Radarr/Sonarr, and a timeline such as *"Requested 8:40 PM · grabbed 9:02 PM · downloaded in 12 min · checked 9:16 PM · imported 9:17 PM · in Plex 9:19 PM"*.
 
 Media Manager records these times in the background every minute, even when the page is closed, and keeps downloads after your download client and Radarr/Sonarr have forgotten them. Finished downloads stay for two days; tick **Show older finished** to see them all.
+
+Finished torrents that are still in qBittorrent, Transmission or Deluge show their seeding: ratio, how much they've uploaded, upload speed and how long they've been seeding, or *Not seeding* once stopped. Usenet downloads don't seed, so they don't show this.
 
 ### Controls
 

@@ -24,6 +24,9 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.13.0 (2026-11-29)
+- Seeding: finished torrents show whether they're still seeding, with ratio, amount uploaded, upload speed and seeding time (qBittorrent, Transmission and Deluge). The dashboard adds a line with how many torrents are seeding and the total upload speed.
+
 ### 1.12.2 (2026-11-29)
 - Fixed: a slow or stalled download could be checked and sent to Radarr/Sonarr before it finished, because its files had stopped changing. Media Manager now asks the download client what's still downloading (or being moved or unpacked) and waits for it. If the client can't be reached, it waits 30 minutes after the files stop changing instead of 2.
 

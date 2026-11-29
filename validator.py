@@ -2503,9 +2503,20 @@ def qbit_torrents(settings):
 # nzo_id, NZBGet's NZBID). States use qBittorrent's names, so the rest of
 # Media Manager doesn't care which client it is.
 
-def download(id, name, size, progress, speed, eta, state, added=0, completed=0):
+def download(id, name, size, progress, speed, eta, state, added=0, completed=0, seed=None):
     return {"id": id, "name": name or "", "size": int(size or 0), "progress": progress, "speed": int(speed or 0),
-            "eta": eta, "state": state, "added": int(added or 0), "completed": int(completed or 0)}
+            "eta": eta, "state": state, "added": int(added or 0), "completed": int(completed or 0), "seed": seed}
+
+
+def seed_stats(ratio, uploaded, upload_speed, seconds):
+    """Seeding numbers from a torrent client (Usenet clients have none)."""
+    def number(value, kind=int):
+        try:
+            return max(0, kind(value or 0))
+        except (TypeError, ValueError):
+            return 0
+    return {"ratio": number(ratio, float), "uploaded": number(uploaded), "upload_speed": number(upload_speed),
+            "seconds": number(seconds)}
 
 
 def basic_auth(username, password):
@@ -2539,7 +2550,8 @@ def clock_seconds(text):
 
 def qbit_list(settings):
     return [download(t.get("hash", ""), t.get("name"), t.get("size"), t.get("progress"), t.get("dlspeed"),
-                     t.get("eta"), t.get("state", ""), t.get("added_on"), t.get("completion_on"))
+                     t.get("eta"), t.get("state", ""), t.get("added_on"), t.get("completion_on"),
+                     seed_stats(t.get("ratio"), t.get("uploaded"), t.get("upspeed"), t.get("seeding_time")))
             for t in qbit_torrents(settings)]
 
 
@@ -2599,10 +2611,12 @@ def transmission_state(torrent):
 
 def transmission_list(settings):
     fields = ["hashString", "name", "totalSize", "percentDone", "rateDownload", "eta", "status",
-              "addedDate", "doneDate", "error", "isStalled"]
+              "addedDate", "doneDate", "error", "isStalled", "uploadRatio", "uploadedEver", "rateUpload",
+              "secondsSeeding"]
     torrents = transmission_rpc(settings, "torrent-get", {"fields": fields}).get("torrents") or []
     return [download(t.get("hashString", ""), t.get("name"), t.get("totalSize"), t.get("percentDone"),
-                     t.get("rateDownload"), t.get("eta"), transmission_state(t), t.get("addedDate"), t.get("doneDate"))
+                     t.get("rateDownload"), t.get("eta"), transmission_state(t), t.get("addedDate"), t.get("doneDate"),
+                     seed_stats(t.get("uploadRatio"), t.get("uploadedEver"), t.get("rateUpload"), t.get("secondsSeeding")))
             for t in torrents]
 
 
@@ -2678,7 +2692,8 @@ DELUGE_STATES = {"Downloading": "downloading", "Seeding": "uploading", "Paused":
 
 
 def deluge_list(settings):
-    fields = ["name", "total_size", "progress", "download_payload_rate", "eta", "state", "time_added", "completed_time"]
+    fields = ["name", "total_size", "progress", "download_payload_rate", "eta", "state", "time_added", "completed_time",
+              "ratio", "total_uploaded", "upload_payload_rate", "seeding_time"]
     torrents = deluge_rpc(settings, "core.get_torrents_status", [{}, fields]) or {}
     result = []
     for torrent_id, t in torrents.items():
@@ -2689,7 +2704,9 @@ def deluge_list(settings):
         if state == "downloading" and not t.get("download_payload_rate"):
             state = "stalledDL"
         result.append(download(torrent_id, t.get("name"), t.get("total_size"), progress, t.get("download_payload_rate"),
-                               int(t.get("eta") or 0), state, t.get("time_added"), t.get("completed_time")))
+                               int(t.get("eta") or 0), state, t.get("time_added"), t.get("completed_time"),
+                               seed_stats(t.get("ratio"), t.get("total_uploaded"), t.get("upload_payload_rate"),
+                                          t.get("seeding_time"))))
     return result
 
 
@@ -2931,7 +2948,7 @@ def new_download(key):
         "indexer": "", "size": 0, "progress": 0.0, "speed": 0, "eta": None,
         "added": 0, "completed": 0, "client": "", "client_state": "", "messages": [],
         "has_torrent": False, "match": {}, "queue_ids": [], "wanted_ids": [],
-        "client_kind": "", "client_id": "",
+        "client_kind": "", "client_id": "", "seed": None,
     }
 
 
@@ -3020,6 +3037,7 @@ def collect_live(settings):
             item["completed"] = download["completed"] if (download["completed"] or 0) > 0 else 0
             item["client_state"] = download["state"]
             item["client"] = item["client"] or name
+            item["seed"] = download.get("seed")
     return items, sources
 
 
@@ -3155,10 +3173,27 @@ def describe_download(item, mm, now, hist=None, plex_on=False):
         "size": item["size"], "progress": round(progress, 4), "speed": item["speed"], "eta": item["eta"],
         "added": item["added"], "stages": stages, "level": level, "status": status,
         "messages": item["messages"][:4], "finished": finished, "finished_at": finished_at,
-        "timeline": timeline, "live": True, "requested_by": "",
+        "timeline": timeline, "live": True, "requested_by": "", "seeding": seeding_info(item),
     }
     apply_plex_stage(described, timeline, plex_on, now)
     return described
+
+
+SEEDING_STATES = {"uploading", "stalledUP", "forcedUP", "queuedUP", "checkingUP"}
+
+
+def seeding_info(item):
+    """Seeding numbers for a finished torrent that's still in the client."""
+    seed = item.get("seed")
+    if not seed or item["progress"] < 1:
+        return None
+    return dict(seed, active=item["client_state"] in SEEDING_STATES, client=item["client_kind"])
+
+
+def seeding_summary(described):
+    seeding = [d["seeding"] for d in described if d.get("seeding") and d["seeding"]["active"]]
+    return {"count": len(seeding), "upload_speed": sum(s["upload_speed"] for s in seeding),
+            "uploaded": sum(s["uploaded"] for s in seeding)}
 
 
 def describe_history(hist, mm, now, plex_on=False):
@@ -3185,7 +3220,7 @@ def describe_history(hist, mm, now, plex_on=False):
         "speed": 0, "eta": None, "added": hist.get("grabbed_at") or 0, "stages": stages, "level": level,
         "status": status, "messages": [], "finished": True,
         "finished_at": imported or checked or hist.get("updated_at") or now,
-        "timeline": timeline, "live": False, "requested_by": "",
+        "timeline": timeline, "live": False, "requested_by": "", "seeding": None,
     }
     apply_plex_stage(described, timeline, plex_on, now)
     return described
@@ -3220,13 +3255,15 @@ def build_downloads(settings, include_all=False, now=None, with_requests=False):
     handled = [matches.get(d["key"]) for d in output
                if not d["finished"] or (d["level"] != "error" and now - (d["finished_at"] or 0) < RECENT_REQUEST_SECONDS)]
 
+    seeding = seeding_summary(output)
+
     if not include_all:
         output = [d for d in output if not d["finished"] or now - d["finished_at"] < RECENT_FINISHED_SECONDS]
     rank = {"error": 0, "warning": 1, "working": 2, "waiting": 3, "done": 4}
     output.sort(key=lambda d: (rank.get(d["level"], 5), -(d["finished_at"] or d["added"] or 0)))
     if plex_on:
         sources[plex_on] = {"ok": True}
-    result = {"items": output, "sources": sources, "media_server": plex_on}
+    result = {"items": output, "sources": sources, "media_server": plex_on, "seeding": seeding}
     if with_requests:
         result["requests"], extra = build_requests(settings, handled, pulsarr_items, now)
         sources.update(extra)
