@@ -40,7 +40,7 @@ qBittorrent ──▶ Downloads/Complete/Movies  or  /TV
 6. Media Manager asks Radarr (movies) or Sonarr (TV) to import from `Quarantine/Pending`. It retries every 5 minutes until the import is done.
 7. Rejected downloads stay where they are, and a report explaining why is written to `Quarantine/Rejected`.
 
-Media Manager remembers every download it has handled, so nothing is checked twice.
+Media Manager remembers every download it has handled, so nothing is checked twice. An approved download is imported once, even if its files change later (for example after your client re-checks them). A rejected download is checked again if its files change, so removing the offending file is enough.
 
 ## Before you install
 
@@ -211,7 +211,7 @@ Turn on **Restart apps when the VPN is stable again** and set **Stable for** (10
 
 Auto-restart needs the checked container to keep running, so it can't also be in the stop list. Checking **Media Manager (this app)** or a VPN container avoids this.
 
-Without auto-restart, a stop is permanent until you start the apps yourself and click **Re-arm after a stop**.
+Without auto-restart, a stop is permanent until you start the apps yourself and click **Re-arm after a stop**. A stop is remembered if Media Manager restarts.
 
 ### Turn it on
 
@@ -243,7 +243,7 @@ To send a notification, Media Manager briefly starts a helper container from its
 ### Health at a glance
 
 - **Sidebar dots** (checked every minute and after saving):
-  - **Folders:** green when the downloads folder is readable and the quarantine folder writable; red if not.
+  - **Folders:** green when the downloads folder is readable, the quarantine folder writable, and both `Movies` and `TV` exist; yellow if `Movies` or `TV` is missing; red if the folders can't be read or written.
   - **Scanner, Radarr, Sonarr:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
   - **VPN Guard:** green when protected, yellow while waiting or checking, red when a check failed or apps were stopped.
 - **Top of the Media Manager page:** shows "Everything is working" (green), or the current problem and how long it has lasted (orange). It turns red if VPN Guard has stopped apps.
@@ -267,7 +267,8 @@ To send a notification, Media Manager briefly starts a helper container from its
 | Rejected: `Hardlink failure … cross-device link` | Downloads and quarantine are on different shares or disks. Put both on one share. |
 | **Import retry** with a reason such as `could not connect (no route to host)` or `no answer within 20 seconds` | Media Manager can't reach Radarr/Sonarr. Check the app is running and that the URL uses its current IP (give it a fixed IP in Unraid so it can't change). Click **Test Sonarr**/**Test Radarr**. |
 | **Import retry**: `the API key was rejected` | Copy the API key again from Radarr/Sonarr (**Settings → General**). |
-| **Import queued** for a long time | Radarr/Sonarr accepted the request but couldn't finish. Check their log. `Permission denied` means they can't move files out of `Quarantine/Pending`: make sure Media Manager's **PUID/PGID** match theirs (version 1.3.0 or later). Wrong paths mean the **Import folder** doesn't match how they see `Quarantine/Pending`. |
+| **Needs attention** with a reason such as `Not an upgrade for existing episode file(s)` or `Unknown Series` | Radarr/Sonarr looked at the files and won't import them. Media Manager stops asking and re-checks hourly. Fix it in Radarr/Sonarr (for example add the series), or, if you already have the episode, delete the leftover files in `Quarantine/Pending` and the download is marked imported. |
+| **Import queued** for a long time | Radarr/Sonarr accepted the request but couldn't finish; retries slow down to hourly. Check their log (**System → Logs**). `Permission denied` means they can't move files out of `Quarantine/Pending`: make sure Media Manager's **PUID/PGID** match theirs (version 1.3.0 or later). `already exists` means the episode is already in your library; delete the leftover file in `Pending`. |
 | Imports happen before scanning | Turn off **Completed Download Handling** in Radarr and Sonarr ([how](#turn-off-importing-in-radarr-and-sonarr)). |
 | VPN Guard shows **Waiting for … to start** | The checked container is stopped. Start it, or check **Media Manager (this app)** instead. |
 | VPN Guard stops apps although the VPN works | Make sure you're on 1.1.2 or later, then pick the right [container to check](#choose-what-to-check). |
@@ -296,7 +297,7 @@ Settings are stored in `/state/config.json` and history in `/state/validator.db`
 ## Updating and versions
 
 - In Unraid's **Docker** tab, click **Check for Updates**, then **Apply update**. Your settings and history are kept.
-- The image is `ghcr.io/dotumzane/media-manager`. `:latest` follows each release. Each release also has its own tag (for example `:v1.2.0`), and every build has a `:sha-<commit>` tag.
+- The image is `ghcr.io/dotumzane/media-manager`, built for amd64 (Unraid) and arm64. `:latest` follows each release. Each release also has its own tag (for example `:v1.2.0`), and every build has a `:sha-<commit>` tag.
 - To stay on one version, edit the container and change **Repository** to a version tag.
 - Release notes are in the template's **Changes** section, which Unraid shows on the Docker page.
 
