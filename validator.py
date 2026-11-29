@@ -1558,13 +1558,64 @@ def job_signature(category, entry, files):
     return h.hexdigest()
 
 
-def already_processed(signature):
+def already_processed(signature, label=None):
+    """True if this exact content was checked, or this download was approved.
+
+    An approved download is not checked again when its files change later
+    (for example after a client re-check), so it is imported only once.
+    Rejected downloads are checked again if their files change.
+    """
     with DB_LOCK:
         row = db.execute(
-            "SELECT 1 FROM jobs WHERE signature=?",
-            (signature,)
+            """
+            SELECT 1 FROM jobs
+            WHERE signature=?
+               OR (? IS NOT NULL AND job=? AND result IN ('APPROVED', 'IMPORTED'))
+            LIMIT 1
+            """,
+            (signature, label, label)
         ).fetchone()
 
+    return row is not None
+
+
+def dedupe_jobs():
+    """Merge duplicate approvals of the same download left by older versions."""
+    removed = 0
+    with DB_LOCK:
+        labels = db.execute(
+            """
+            SELECT job FROM jobs WHERE result IN ('APPROVED', 'IMPORTED')
+            GROUP BY job HAVING COUNT(*) > 1
+            """
+        ).fetchall()
+        for (label,) in labels:
+            rows = db.execute(
+                """
+                SELECT j.signature
+                FROM jobs AS j LEFT JOIN imports AS i ON i.signature = j.signature
+                WHERE j.job = ? AND j.result IN ('APPROVED', 'IMPORTED')
+                ORDER BY CASE WHEN COALESCE(i.state, j.result) = 'IMPORTED' THEN 0 ELSE 1 END,
+                         j.timestamp DESC
+                """,
+                (label,),
+            ).fetchall()
+            for (signature,) in rows[1:]:
+                db.execute("DELETE FROM imports WHERE signature=?", (signature,))
+                db.execute("DELETE FROM jobs WHERE signature=?", (signature,))
+                removed += 1
+        db.commit()
+    if removed:
+        log(f"Merged {removed} duplicate entr{'y' if removed == 1 else 'ies'} for downloads that were recorded more than once.")
+    return removed
+
+
+def pending_destination_in_use(destination):
+    with DB_LOCK:
+        row = db.execute(
+            "SELECT 1 FROM imports WHERE destination=? AND state != 'IMPORTED' LIMIT 1",
+            (str(destination),),
+        ).fetchone()
     return row is not None
 
 
@@ -1840,15 +1891,17 @@ def hardlink_approved(category, entry, approved):
         else entry.name
     )
 
-    destination = (
-        QUARANTINE
-        / "Pending"
-        / category
-        / job_name
-    )
+    base = QUARANTINE / "Pending" / category / job_name
+    destination = base
+    suffix = 2
+    # Two downloads can clean up to the same folder name; never reuse a
+    # folder that another download is still waiting to import from.
+    while destination.exists() and pending_destination_in_use(destination):
+        destination = base.with_name(f"{job_name}-{suffix}")
+        suffix += 1
 
     if destination.exists():
-        shutil.rmtree(destination)
+        shutil.rmtree(destination)  # leftover that nothing is tracking
 
     destination.mkdir(
         parents=True,
@@ -2267,12 +2320,12 @@ def process_job(category, entry):
         files
     )
 
-    if already_processed(signature):
-        return
-
     label = (
         f"{category}/{entry.name}"
     )
+
+    if already_processed(signature, label):
+        return
 
     if signature not in SCAN_RETRIES:
         log(
@@ -2502,6 +2555,7 @@ def run_setup_server():
 
 def main():
     log("MediaValidator starting")
+    dedupe_jobs()
     log("ClamAV endpoint: configured" if CLAMAV_HOST else "ClamAV endpoint: not configured")
     log(f"Radarr: {'configured' if RADARR_URL else 'not configured'}")
     log(f"Sonarr: {'configured' if SONARR_URL else 'not configured'}")
