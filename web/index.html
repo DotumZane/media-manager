@@ -17,9 +17,12 @@
           <span><strong>Media Manager</strong><small>SERVER SETTINGS</small></span>
         </a>
 
-        <div class="nav-caption">CONFIGURATION</div>
         <nav class="side-nav" aria-label="Settings sections">
-          <button class="nav-item active" type="button" data-page-target="folders" aria-current="page">
+          <button class="nav-item active" type="button" data-page-target="dashboard" aria-current="page">
+            <span class="nav-icon" aria-hidden="true">◫</span><span class="nav-label">Dashboard</span>
+          </button>
+          <div class="nav-caption nav-caption-sub">CONFIGURATION</div>
+          <button class="nav-item" type="button" data-page-target="folders" aria-current="false">
             <span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Folders</span>
             <span class="nav-status" id="folders-nav-status" aria-label="Folders not checked yet"></span>
           </button>
@@ -43,6 +46,14 @@
           <button class="nav-item" type="button" data-page-target="plex" aria-current="false">
             <span class="nav-icon integration-icon plex-icon">P</span><span class="nav-label">Plex</span>
             <span class="nav-status" id="plex-nav-status" aria-label="Plex not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="prowlarr" aria-current="false">
+            <span class="nav-icon integration-icon prowlarr-icon">P</span><span class="nav-label">Prowlarr</span>
+            <span class="nav-status" id="prowlarr-nav-status" aria-label="Prowlarr not checked yet"></span>
+          </button>
+          <button class="nav-item" type="button" data-page-target="pulsarr" aria-current="false">
+            <span class="nav-icon integration-icon pulsarr-icon">W</span><span class="nav-label">Pulsarr</span>
+            <span class="nav-status" id="pulsarr-nav-status" aria-label="Pulsarr not checked yet"></span>
           </button>
           <div class="nav-caption nav-caption-sub">MONITORING</div>
           <button class="nav-item" type="button" data-page-target="downloads" aria-current="false">
@@ -84,14 +95,14 @@
         <main class="main-content">
           <div class="page-heading">
             <div>
-              <p class="page-kicker" id="page-kicker">CONFIGURATION / FOLDERS</p>
-              <h1 id="page-title">Folders</h1>
-              <p id="page-description">Set the locations MediaValidator watches and where it stages approved files.</p>
+              <p class="page-kicker" id="page-kicker">OVERVIEW / DASHBOARD</p>
+              <h1 id="page-title">Dashboard</h1>
+              <p id="page-description">What's on its way, where it is, and anything that needs you.</p>
             </div>
           </div>
 
           <form id="settings-form" class="settings-form" autocomplete="off" novalidate>
-            <section class="settings-page" data-settings-page="folders">
+            <section class="settings-page" data-settings-page="folders" hidden>
               <div class="settings-card">
                 <div class="card-heading">
                   <div class="card-icon folder-icon" aria-hidden="true">▤</div>
@@ -413,6 +424,64 @@
               </div>
             </section>
 
+            <section class="settings-page" data-settings-page="prowlarr" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon prowlarr-icon" aria-hidden="true">P</div>
+                  <div><h2>Prowlarr</h2><p>Warns you when indexers are failing, which is usually why nothing new is being found. Optional.</p></div>
+                  <span class="saved-pill" id="prowlarr-key-state">Key not set</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Prowlarr address</span>
+                    <input name="prowlarr_url" type="url" placeholder="http://10.99.1.206:9696" />
+                    <small>Prowlarr runs on port 9696, reachable from the Media Manager container.</small>
+                  </label>
+                  <label class="field">
+                    <span>API key</span>
+                    <input name="prowlarr_api_key" type="password" autocomplete="new-password" placeholder="Paste the Prowlarr API key" />
+                    <small>In Prowlarr: Settings → General → API Key. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="prowlarr-clear-wrap" hidden><input name="clear_prowlarr_api_key" type="checkbox" /> Remove the saved Prowlarr API key</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="prowlarr">Test Prowlarr</button>
+                    <span class="test-result" id="result-prowlarr" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="settings-page" data-settings-page="pulsarr" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon pulsarr-icon" aria-hidden="true">W</div>
+                  <div><h2>Pulsarr</h2><p>Shows who asked for each movie or show, and requests that haven't been found yet. Optional.</p></div>
+                  <span class="saved-pill" id="pulsarr-key-state">Key not set</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Pulsarr address</span>
+                    <input name="pulsarr_url" type="url" placeholder="http://10.99.1.207:3003" />
+                    <small>Pulsarr runs on port 3003, reachable from the Media Manager container.</small>
+                  </label>
+                  <label class="field">
+                    <span>API key</span>
+                    <input name="pulsarr_api_key" type="password" autocomplete="new-password" placeholder="Paste a Pulsarr API key" />
+                    <small>Create one in Pulsarr's settings under API keys. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="pulsarr-clear-wrap" hidden><input name="clear_pulsarr_api_key" type="checkbox" /> Remove the saved Pulsarr API key</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="pulsarr">Test Pulsarr</button>
+                    <span class="test-result" id="result-pulsarr" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <section class="settings-page" data-settings-page="notifications" hidden>
               <div class="settings-card">
                 <div class="card-heading">
@@ -455,6 +524,39 @@
               </div>
             </section>
           </form>
+
+          <section class="settings-page" data-settings-page="dashboard">
+            <div class="dash-stats">
+              <button class="dash-stat" type="button" data-dash-jump="dash-progress-card"><span>On the way</span><strong id="dash-count-progress">—</strong></button>
+              <button class="dash-stat" type="button" data-dash-jump="dash-requests-card"><span>Waiting for a release</span><strong id="dash-count-requests">—</strong></button>
+              <button class="dash-stat attention" type="button" data-dash-jump="dash-attention-card"><span>Needs attention</span><strong id="dash-count-attention">—</strong></button>
+              <button class="dash-stat" type="button" data-dash-jump="dash-ready-card"><span>Finished today</span><strong id="dash-count-ready">—</strong></button>
+            </div>
+            <div class="downloads-sources" id="dash-sources" hidden></div>
+
+            <div class="activity-card dash-card dash-attention" id="dash-attention-card" hidden>
+              <div class="dash-card-head"><h2>Needs attention</h2></div>
+              <div class="dash-list" id="dash-attention"></div>
+            </div>
+
+            <div class="activity-card dash-card" id="dash-progress-card">
+              <div class="dash-card-head"><h2>On the way</h2><button class="button button-quiet" type="button" data-go-page="downloads">All downloads →</button></div>
+              <div class="dash-list" id="dash-progress"></div>
+              <p class="dash-empty" id="dash-progress-empty" hidden>Nothing downloading right now. New downloads show up here as soon as they're grabbed.</p>
+            </div>
+
+            <div class="activity-card dash-card" id="dash-requests-card" hidden>
+              <div class="dash-card-head"><h2>Waiting for a release</h2><small>Requested or aired, not found yet</small></div>
+              <div class="dash-list" id="dash-requests"></div>
+            </div>
+
+            <div class="activity-card dash-card" id="dash-ready-card" hidden>
+              <div class="dash-card-head"><h2>Finished today</h2></div>
+              <div class="dash-list" id="dash-ready"></div>
+            </div>
+
+            <p class="dash-indexers" id="dash-indexers" hidden></p>
+          </section>
 
           <section class="settings-page" data-settings-page="downloads" hidden>
             <div class="activity-card">

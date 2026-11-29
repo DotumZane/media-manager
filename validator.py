@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 from urllib.error import HTTPError, URLError
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 STATE = Path(os.getenv("STATE_DIR", "/state")).expanduser()
@@ -68,6 +68,10 @@ def default_settings():
         "qbittorrent_password": os.getenv("QBITTORRENT_PASSWORD", ""),
         "plex_url": os.getenv("PLEX_URL", ""),
         "plex_token": os.getenv("PLEX_TOKEN", ""),
+        "prowlarr_url": os.getenv("PROWLARR_URL", ""),
+        "prowlarr_api_key": os.getenv("PROWLARR_API_KEY", ""),
+        "pulsarr_url": os.getenv("PULSARR_URL", ""),
+        "pulsarr_api_key": os.getenv("PULSARR_API_KEY", ""),
         "notify_enabled": False,
         "notify_ready": True,
         "notify_after_minutes": "15",
@@ -82,6 +86,7 @@ def normalize_settings(raw):
         "input_path", "quarantine_path", "clamav_host", "clamav_scan_root",
         "radarr_url", "radarr_api_key", "sonarr_url", "sonarr_api_key",
         "qbittorrent_url", "qbittorrent_username", "qbittorrent_password", "plex_url", "plex_token",
+        "prowlarr_url", "prowlarr_api_key", "pulsarr_url", "pulsarr_api_key",
         "radarr_import_root", "sonarr_import_root",
     )
     for field in string_fields:
@@ -148,7 +153,8 @@ def normalize_settings(raw):
         if not minimum <= settings[field] <= maximum:
             raise ValueError(f"{field.replace('_', ' ').capitalize()} is outside the allowed range.")
 
-    for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr"), ("qbittorrent_url", "qBittorrent"), ("plex_url", "Plex")):
+    for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr"), ("qbittorrent_url", "qBittorrent"), ("plex_url", "Plex"),
+                         ("prowlarr_url", "Prowlarr"), ("pulsarr_url", "Pulsarr")):
         value = settings[field].rstrip("/")
         if value:
             parsed = urlsplit(value)
@@ -361,7 +367,8 @@ CREATE TABLE IF NOT EXISTS downloads (
 db.commit()
 
 
-SECRET_FIELDS = ("radarr_api_key", "sonarr_api_key", "qbittorrent_password", "plex_token")
+SECRET_FIELDS = ("radarr_api_key", "sonarr_api_key", "qbittorrent_password", "plex_token",
+                 "prowlarr_api_key", "pulsarr_api_key")
 
 
 def public_settings():
@@ -371,6 +378,8 @@ def public_settings():
         result["sonarr_api_key_set"] = bool(CONFIG["sonarr_api_key"])
         result["qbittorrent_password_set"] = bool(CONFIG["qbittorrent_password"])
         result["plex_token_set"] = bool(CONFIG["plex_token"])
+        result["prowlarr_api_key_set"] = bool(CONFIG["prowlarr_api_key"])
+        result["pulsarr_api_key_set"] = bool(CONFIG["pulsarr_api_key"])
         return result
 
 
@@ -1417,6 +1426,11 @@ class SetupHandler(BaseHTTPRequestHandler):
                 settings = dict(CONFIG)
             self.send_json(200, {"ok": True, **build_downloads(settings, include_all)})
             return
+        if path == "/api/dashboard":
+            with CONFIG_LOCK:
+                settings = dict(CONFIG)
+            self.send_json(200, {"ok": True, **build_dashboard(settings)})
+            return
         if path == "/api/vpn/status":
             self.send_json(200, {"ok": True, "status": read_vpn_status()})
             return
@@ -1560,6 +1574,10 @@ class SetupHandler(BaseHTTPRequestHandler):
                 result = test_qbittorrent_connection(candidate)
             elif path == "/api/test/plex":
                 result = test_plex_connection(candidate)
+            elif path == "/api/test/prowlarr":
+                result = test_prowlarr_connection(candidate)
+            elif path == "/api/test/pulsarr":
+                result = test_pulsarr_connection(candidate)
             else:
                 self.send_json(404, {"ok": False, "message": "Not found."})
                 return
@@ -2718,7 +2736,7 @@ def describe_download(item, mm, now, hist=None, plex_on=False):
         "size": item["size"], "progress": round(progress, 4), "speed": item["speed"], "eta": item["eta"],
         "added": item["added"], "stages": stages, "level": level, "status": status,
         "messages": item["messages"][:4], "finished": finished, "finished_at": finished_at,
-        "timeline": timeline, "live": True,
+        "timeline": timeline, "live": True, "requested_by": "",
     }
     apply_plex_stage(described, timeline, plex_on, now)
     return described
@@ -2748,26 +2766,33 @@ def describe_history(hist, mm, now, plex_on=False):
         "speed": 0, "eta": None, "added": hist.get("grabbed_at") or 0, "stages": stages, "level": level,
         "status": status, "messages": [], "finished": True,
         "finished_at": imported or checked or hist.get("updated_at") or now,
-        "timeline": timeline, "live": False,
+        "timeline": timeline, "live": False, "requested_by": "",
     }
     apply_plex_stage(described, timeline, plex_on, now)
     return described
 
 
-def build_downloads(settings, include_all=False, now=None):
+def build_downloads(settings, include_all=False, now=None, with_requests=False):
     """Live downloads plus recent history, one row per download."""
     now = time.time() if now is None else now
     items, sources = collect_live(settings)
     results = media_manager_results()
     history = load_history()
     plex_on = plex_enabled(settings)
-    output = []
+    output, matches = [], {}
     for key, item in items.items():
         mm = match_result(results, (item["name"], item["release"]))
         output.append(describe_download(item, mm, now, history.get(key), plex_on))
+        matches[key] = item["match"] or (history.get(key) or {}).get("match_info")
     for key, hist in history.items():
         if key not in items:
             output.append(describe_history(hist, match_result(results, (hist.get("release"),)), now, plex_on))
+            matches[key] = hist.get("match_info")
+
+    pulsarr_items, pulsarr_error = pulsarr_requests(settings, now)
+    if pulsarr_enabled(settings):
+        sources["Pulsarr"] = {"ok": not pulsarr_error, **({"message": pulsarr_error} if pulsarr_error else {})}
+    attach_requesters(output, matches, pulsarr_items)
 
     if not include_all:
         output = [d for d in output if not d["finished"] or now - d["finished_at"] < RECENT_FINISHED_SECONDS]
@@ -2775,7 +2800,11 @@ def build_downloads(settings, include_all=False, now=None):
     output.sort(key=lambda d: (rank.get(d["level"], 5), -(d["finished_at"] or d["added"] or 0)))
     if plex_on:
         sources["Plex"] = {"ok": True}
-    return {"items": output, "sources": sources}
+    result = {"items": output, "sources": sources}
+    if with_requests:
+        result["requests"], extra = build_requests(settings, items, pulsarr_items, now)
+        sources.update(extra)
+    return result
 
 
 # ---- background tracker ----
@@ -2876,6 +2905,10 @@ def download_tracker_worker():
             track_downloads(settings)
         except Exception as exc:
             log(f"ERROR Download tracker: {str(exc)[:200]}")
+        try:
+            track_prowlarr(settings)
+        except Exception as exc:
+            log(f"ERROR Prowlarr check: {str(exc)[:200]}")
         time.sleep(TRACKER_SECONDS)
 
 
@@ -2948,6 +2981,444 @@ def plex_has(settings, match):
                 return True
         return False
     return False
+
+
+# ---- shared helpers for Prowlarr, Pulsarr and the "wanted" lists ----
+
+def iso_seconds(value):
+    """Seconds since the epoch for an ISO time like 2026-11-29T04:29:56Z (0 if missing)."""
+    if not value or not isinstance(value, str):
+        return 0
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def iso_time(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def service_json(base, path, key, header="X-Api-Key", timeout=10):
+    request = urllib.request.Request(base + path, headers={header: key, "Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8", "replace") or "null")
+
+
+def plain_title(value):
+    """'Dune: Part Three (2026)' -> 'Dune: Part Three'."""
+    text = str(value or "").strip()
+    if len(text) > 7 and text.endswith(")") and text[-6] == "(" and text[-5:-1].isdigit():
+        text = text[:-6].strip()
+    return text
+
+
+def title_key(kind, title):
+    return ("movie" if kind == "movie" else "show", simple_title(plain_title(title)))
+
+
+def match_title_key(match):
+    if not match:
+        return None
+    if match.get("kind") == "movie" and match.get("title"):
+        return title_key("movie", match["title"])
+    if match.get("kind") == "episodes" and match.get("show"):
+        return title_key("show", match["show"])
+    return None
+
+
+def days_text(seconds):
+    days = int(seconds // 86400)
+    if days >= 1:
+        return f"{days} day{'s' if days != 1 else ''}"
+    hours = max(1, int(seconds // 3600))
+    return f"{hours} hour{'s' if hours != 1 else ''}"
+
+
+# ---- Prowlarr ----
+
+PROWLARR_CHECK_SECONDS = 5 * 60
+PROWLARR_LOCK = threading.Lock()
+PROWLARR_STATE = {"key": None, "checked_at": 0, "ok": False, "message": "", "total": 0, "failing": []}
+
+
+def prowlarr_enabled(settings):
+    return bool(settings.get("prowlarr_url") and settings.get("prowlarr_api_key"))
+
+
+def prowlarr_indexer_health(settings, now=None):
+    """Enabled indexers, and the ones Prowlarr has paused after errors."""
+    now = time.time() if now is None else now
+    base, key = settings["prowlarr_url"], settings["prowlarr_api_key"]
+    indexers = service_json(base, "/api/v1/indexer", key) or []
+    statuses = service_json(base, "/api/v1/indexerstatus", key) or []
+    enabled = {item.get("id"): item.get("name") or f"Indexer {item.get('id')}"
+               for item in indexers if isinstance(item, dict) and item.get("enable", True)}
+    failing = []
+    for status in statuses:
+        if not isinstance(status, dict):
+            continue
+        until = iso_seconds(status.get("disabledTill"))
+        if status.get("indexerId") in enabled and until > now:
+            failing.append({"name": enabled[status["indexerId"]], "until": until,
+                            "since": iso_seconds(status.get("initialFailure"))})
+    failing.sort(key=lambda item: item["name"].lower())
+    return {"total": len(enabled), "failing": failing}
+
+
+def test_prowlarr_connection(candidate):
+    if not prowlarr_enabled(candidate):
+        return {"ok": False, "configured": False, "message": "Enter the Prowlarr address and API key first."}
+    try:
+        status = service_json(candidate["prowlarr_url"], "/api/v1/system/status", candidate["prowlarr_api_key"])
+        health = prowlarr_indexer_health(candidate)
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"ok": False, "message": "Prowlarr rejected the API key."}
+        return {"ok": False, "message": f"Prowlarr answered with HTTP {exc.code}. Check the address."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Prowlarr: {import_error_text(exc)}"}
+    version = (status or {}).get("version") if isinstance(status, dict) else ""
+    total, failing = health["total"], len(health["failing"])
+    message = f"Connected to Prowlarr{' v' + version if version else ''} ({total} indexer{'s' if total != 1 else ''} on"
+    message += f", {failing} failing)." if failing else ")."
+    return {"ok": True, "message": message}
+
+
+def track_prowlarr(settings, now=None, force=False):
+    """Check indexer health every few minutes; failing indexers become a problem."""
+    now = time.time() if now is None else now
+    if not prowlarr_enabled(settings):
+        with PROWLARR_LOCK:
+            PROWLARR_STATE.update(key=None, checked_at=0, ok=False, message="", total=0, failing=[])
+        problem_clear("prowlarr:indexers", "Prowlarr is no longer being checked.")
+        return None
+    key = (settings["prowlarr_url"], settings["prowlarr_api_key"])
+    with PROWLARR_LOCK:
+        if not force and PROWLARR_STATE["key"] == key and now - PROWLARR_STATE["checked_at"] < PROWLARR_CHECK_SECONDS:
+            return dict(PROWLARR_STATE)
+    try:
+        health = prowlarr_indexer_health(settings, now)
+    except Exception as exc:
+        with PROWLARR_LOCK:
+            PROWLARR_STATE.update(key=key, checked_at=now, ok=False, total=0, failing=[],
+                                  message=f"Prowlarr: {service_error_text(exc)}")
+            return dict(PROWLARR_STATE)
+    with PROWLARR_LOCK:
+        PROWLARR_STATE.update(key=key, checked_at=now, ok=True, message="", **health)
+        state = dict(PROWLARR_STATE)
+    failing = health["failing"]
+    if failing:
+        names = ", ".join(item["name"] for item in failing[:5])
+        if len(failing) > 5:
+            names += f" and {len(failing) - 5} more"
+        everything = len(failing) >= health["total"]
+        title = ("All indexers are failing" if everything
+                 else f"{'Indexer' if len(failing) == 1 else 'Indexers'} failing: {names}")
+        detail = (f"Prowlarr has paused {names} after errors, so Radarr and Sonarr can't search "
+                  f"{'for anything' if everything else 'them'} until they recover. "
+                  "Open Indexers in Prowlarr and test them.")
+        problem_set("prowlarr:indexers", title, detail)
+    else:
+        problem_clear("prowlarr:indexers", "Prowlarr's indexers are working again.")
+    return state
+
+
+# ---- Pulsarr ----
+
+PULSARR_CACHE_SECONDS = 60
+PULSARR_LOCK = threading.Lock()
+PULSARR_STATE = {"key": None, "at": 0, "items": [], "error": ""}
+PULSARR_PREFIX = {}
+
+
+def pulsarr_enabled(settings):
+    return bool(settings.get("pulsarr_url") and settings.get("pulsarr_api_key"))
+
+
+def pulsarr_get(settings, path):
+    """GET a Pulsarr API path. Pulsarr serves its API at /v1/... (or /api/v1/...
+    on some installs), so the working prefix is found once and remembered."""
+    base, key = settings["pulsarr_url"], settings["pulsarr_api_key"]
+    known = PULSARR_PREFIX.get(base)
+    prefixes = [known] if known is not None else ["", "/api"]
+    for index, prefix in enumerate(prefixes):
+        last = index == len(prefixes) - 1
+        try:
+            data = service_json(base, prefix + path, key, header="X-API-Key")
+        except HTTPError as exc:
+            if exc.code == 404 and not last:
+                continue
+            raise
+        except ValueError:
+            # The web app answered with a page instead of JSON: wrong prefix.
+            if not last:
+                continue
+            raise ValueError("Pulsarr answered with a web page instead of data. Check the address.")
+        PULSARR_PREFIX[base] = prefix
+        return data
+    raise ValueError("Pulsarr didn't answer.")
+
+
+def pulsarr_recent(settings):
+    try:
+        data = pulsarr_get(settings, "/v1/stats/recent-requests?limit=50")
+    except HTTPError as exc:
+        if exc.code != 400:
+            raise
+        data = pulsarr_get(settings, "/v1/stats/recent-requests")
+    items = data.get("items") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        raise ValueError("Pulsarr sent a reply Media Manager doesn't understand.")
+    requests = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("title"):
+            continue
+        times = item.get("statusTimes") or {}
+        created = iso_seconds(item.get("createdAt"))
+        requests.append({
+            "title": plain_title(item["title"]),
+            "kind": "movie" if str(item.get("contentType", "")).lower() == "movie" else "show",
+            "user": str(item.get("userName") or ""),
+            "status": str(item.get("status") or ""),
+            "requested_at": iso_seconds(times.get("requested")) or created,
+            "created_at": created,
+        })
+    return requests
+
+
+def pulsarr_requests(settings, now=None, use_cache=True):
+    """(requests, error message). Cached for a minute."""
+    if not pulsarr_enabled(settings):
+        return [], ""
+    now = time.time() if now is None else now
+    key = (settings["pulsarr_url"], settings["pulsarr_api_key"])
+    with PULSARR_LOCK:
+        if use_cache and PULSARR_STATE["key"] == key and now - PULSARR_STATE["at"] < PULSARR_CACHE_SECONDS:
+            return list(PULSARR_STATE["items"]), PULSARR_STATE["error"]
+    try:
+        items, error = pulsarr_recent(settings), ""
+    except Exception as exc:
+        items, error = [], f"Pulsarr: {service_error_text(exc)}"
+    with PULSARR_LOCK:
+        PULSARR_STATE.update(key=key, at=now, items=items, error=error)
+    return list(items), error
+
+
+def test_pulsarr_connection(candidate):
+    if not pulsarr_enabled(candidate):
+        return {"ok": False, "configured": False, "message": "Enter the Pulsarr address and API key first."}
+    try:
+        requests = pulsarr_recent(candidate)
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"ok": False, "message": "Pulsarr rejected the API key."}
+        if exc.code == 404:
+            return {"ok": False, "message": "Pulsarr answered with HTTP 404. Check the address (usually port 3003)."}
+        return {"ok": False, "message": f"Pulsarr answered with HTTP {exc.code}."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Pulsarr: {import_error_text(exc)}"}
+    count = len(requests)
+    return {"ok": True, "message": f"Connected to Pulsarr ({count} recent request{'s' if count != 1 else ''})."}
+
+
+# ---- requested but not downloading yet ----
+
+WANTED_CACHE_SECONDS = 5 * 60
+WANTED_LOCK = threading.Lock()
+WANTED_CACHE = {}
+RECENT_REQUEST_SECONDS = 14 * 24 * 60 * 60
+SONARR_AIRED_SECONDS = 3 * 24 * 60 * 60
+NOT_FOUND_WARNING_SECONDS = 2 * 24 * 60 * 60
+
+
+def radarr_wanted(settings, now):
+    """Movies added recently that don't have a file yet."""
+    movies = service_json(settings["radarr_url"], "/api/v3/movie", settings["radarr_api_key"], timeout=30) or []
+    wanted = []
+    for movie in movies:
+        if not isinstance(movie, dict) or not movie.get("monitored") or movie.get("hasFile"):
+            continue
+        added = iso_seconds(movie.get("added"))
+        if not added or now - added > RECENT_REQUEST_SECONDS:
+            continue
+        wanted.append({"title": movie.get("title") or "", "year": movie.get("year"), "added": added,
+                       "available": bool(movie.get("isAvailable", True))})
+    return wanted
+
+
+def sonarr_wanted(settings, now):
+    """Monitored episodes that aired in the last few days and haven't downloaded."""
+    path = (f"/api/v3/calendar?start={iso_time(now - SONARR_AIRED_SECONDS)}&end={iso_time(now)}"
+            "&includeSeries=true&unmonitored=false")
+    episodes = service_json(settings["sonarr_url"], path, settings["sonarr_api_key"]) or []
+    wanted = []
+    for episode in episodes:
+        if not isinstance(episode, dict) or episode.get("hasFile") or not episode.get("monitored", True):
+            continue
+        aired = iso_seconds(episode.get("airDateUtc"))
+        if not aired or aired > now:
+            continue
+        series = episode.get("series") or {}
+        wanted.append({"title": series.get("title") or episode.get("seriesTitle") or "",
+                       "season": episode.get("seasonNumber"), "episode": episode.get("episodeNumber"),
+                       "aired": aired})
+    return wanted
+
+
+def arr_wanted(app, settings, now):
+    """(items, error message), cached for a few minutes."""
+    prefix = app.lower()
+    if not settings.get(f"{prefix}_url") or not settings.get(f"{prefix}_api_key"):
+        return [], ""
+    key = (settings[f"{prefix}_url"], settings[f"{prefix}_api_key"])
+    with WANTED_LOCK:
+        cached = WANTED_CACHE.get(app)
+        if cached and cached["key"] == key and now - cached["at"] < WANTED_CACHE_SECONDS:
+            return cached["items"], cached["error"]
+    try:
+        items = (radarr_wanted if app == "Radarr" else sonarr_wanted)(settings, now)
+        error = ""
+    except Exception as exc:
+        items, error = [], f"{app}: couldn't list what's wanted ({service_error_text(exc)})"
+    with WANTED_LOCK:
+        WANTED_CACHE[app] = {"key": key, "at": now, "items": items, "error": error}
+    return items, error
+
+
+def new_request(key, title, app, since):
+    return {"key": key, "kind": "request", "title": title, "app": app, "episodes": [], "episode_count": 0,
+            "requested_by": "", "requested_at": since, "level": "waiting", "status": "", "since": since,
+            "headline": "Searching"}
+
+
+def build_requests(settings, live_items, pulsarr_items, now):
+    """Things that were asked for but aren't downloading yet."""
+    sources = {}
+    busy_titles, busy_episodes = set(), set()
+    for item in live_items.values():
+        key = match_title_key(item.get("match"))
+        if key:
+            busy_titles.add(key)
+        for pair in (item.get("match") or {}).get("episodes", []):
+            busy_episodes.add((key, tuple(pair)))
+
+    entries = {}
+    movies, error = arr_wanted("Radarr", settings, now)
+    if error:
+        sources["Radarr requests"] = {"ok": False, "message": error}
+    for movie in movies:
+        key = title_key("movie", movie["title"])
+        if key in busy_titles or key in entries:
+            continue
+        title = f"{movie['title']} ({movie['year']})" if movie.get("year") else movie["title"]
+        entry = new_request(f"request:movie:{key[1]}", title, "Radarr", movie["added"])
+        if not movie["available"]:
+            entry["headline"] = "Not released yet"
+            entry["status"] = "Not released yet. Radarr will search once it's out."
+        elif now - movie["added"] > NOT_FOUND_WARNING_SECONDS:
+            entry["level"] = "warning"
+            entry["status"] = (f"Searching for {days_text(now - movie['added'])} with no release found. "
+                               "Check Radarr's Wanted list and your indexers.")
+        else:
+            entry["status"] = "Searching for a release"
+        entries[key] = entry
+
+    episodes, error = arr_wanted("Sonarr", settings, now)
+    if error:
+        sources["Sonarr requests"] = {"ok": False, "message": error}
+    for episode in sorted(episodes, key=lambda e: (e["season"] or 0, e["episode"] or 0)):
+        key = title_key("show", episode["title"])
+        pair = (episode["season"], episode["episode"])
+        if (key, pair) in busy_episodes:
+            continue
+        entry = entries.get(key)
+        if entry is None:
+            entry = entries[key] = new_request(f"request:show:{key[1]}", episode["title"], "Sonarr", episode["aired"])
+        if isinstance(pair[0], int) and isinstance(pair[1], int):
+            label = f"S{pair[0]:02d}E{pair[1]:02d}"
+            if label not in entry["episodes"]:
+                entry["episodes"].append(label)
+        entry["since"] = min(entry["since"], episode["aired"])
+        entry["requested_at"] = entry["since"]
+        if now - entry["since"] > 24 * 60 * 60:
+            entry["level"] = "warning"
+            entry["status"] = (f"Aired {days_text(now - entry['since'])} ago, no release found yet. "
+                               "Check Sonarr's Wanted list and your indexers.")
+        else:
+            entry["status"] = "Aired, waiting for a release"
+        entry["headline"] = "Waiting for a release"
+
+    for request in pulsarr_items:
+        key = title_key(request["kind"], request["title"])
+        if key in entries:
+            entries[key]["requested_by"] = entries[key]["requested_by"] or request["user"]
+            continue
+        if request["status"] in ("grabbed", "notified") or key in busy_titles:
+            continue
+        since = request["requested_at"] or request["created_at"]
+        if not since or now - since > RECENT_REQUEST_SECONDS:
+            continue
+        app = "Radarr" if request["kind"] == "movie" else "Sonarr"
+        entry = new_request(f"request:{key[0]}:{key[1]}", request["title"], app, since)
+        entry["requested_by"] = request["user"]
+        if request["status"] == "pending_approval":
+            entry["headline"] = "Awaiting approval"
+            entry["status"] = "Waiting for approval in Pulsarr"
+        elif request["status"] == "pending":
+            entry["headline"] = "Requested"
+            entry["status"] = f"Requested, not sent to {app} yet"
+        elif now - since > NOT_FOUND_WARNING_SECONDS:
+            entry["level"] = "warning"
+            entry["status"] = (f"Requested {days_text(now - since)} ago, no release found yet. "
+                               f"Check {app}'s Wanted list and your indexers.")
+        else:
+            entry["status"] = f"Sent to {app}, searching for a release"
+        entries[key] = entry
+
+    output = list(entries.values())
+    for entry in output:
+        entry["episode_count"] = len(entry["episodes"])
+        entry["episodes"] = entry["episodes"][:12]
+    output.sort(key=lambda e: (0 if e["level"] == "warning" else 1, -(e["since"] or 0)))
+    return output, sources
+
+
+def attach_requesters(described, matches, pulsarr_items):
+    """'Requested by …' on downloads, matched to Pulsarr requests by title."""
+    if not pulsarr_items:
+        return
+    by_title = {}
+    for request in pulsarr_items:
+        key = title_key(request["kind"], request["title"])
+        if key not in by_title or request["requested_at"] > by_title[key]["requested_at"]:
+            by_title[key] = request
+    for item in described:
+        request = by_title.get(match_title_key(matches.get(item["key"])))
+        if request:
+            item["requested_by"] = request["user"]
+            if request["requested_at"] and request["requested_at"] <= (item["timeline"].get("grabbed") or float("inf")):
+                item["timeline"]["requested"] = request["requested_at"]
+
+
+def build_dashboard(settings, now=None):
+    now = time.time() if now is None else now
+    data = build_downloads(settings, now=now, with_requests=True)
+    indexers = None
+    if prowlarr_enabled(settings):
+        state = track_prowlarr(settings, now)
+        data["sources"]["Prowlarr"] = ({"ok": True} if state["ok"]
+                                       else {"ok": False, "message": state["message"]})
+        if state["ok"]:
+            indexers = {"total": state["total"], "failing": state["failing"]}
+    data["indexers"] = indexers
+    data["problems"] = health_problems()
+    data["plex"] = plex_enabled(settings)
+    data["requests_on"] = bool(settings.get("radarr_url") or settings.get("sonarr_url") or pulsarr_enabled(settings))
+    return data
 
 
 def process_pending_imports():

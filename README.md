@@ -220,6 +220,38 @@ Turn on **Enable VPN Guard**, click **Save changes**, then click **Check now**. 
 
 To find your home IP, VPN Guard runs a helper container for about a second every 5 minutes, named `media-manager-ipcheck-…`. You may spot it briefly in the Docker tab. It removes itself.
 
+## Dashboard
+
+Media Manager opens on the **Dashboard**: one place to see everything on its way and anything that needs you.
+
+- **On the way:** each movie or show with its current step and progress. The steps are **Requested → Grabbed → Downloading → Checked → Imported → In Plex**. While a download is running it shows the percentage, speed and time left.
+- **Needs attention:** stalled or failed downloads, imports Radarr/Sonarr refuse, and requests that still haven't been found after a couple of days (or episodes that aired over a day ago with no release).
+- **Waiting for a release:** movies added to Radarr in the last two weeks without a file yet, episodes that aired in the last three days and haven't downloaded, and Pulsarr requests that haven't been grabbed. Movies that aren't out yet say so.
+- **Finished today:** what was imported or became ready to watch in the last 24 hours.
+- **Prowlarr line:** whether all indexers are working.
+
+It updates every few seconds while it's open. Click **All downloads →** for the full detail on the Downloads page.
+
+### Prowlarr (optional)
+
+Connect Prowlarr to be warned when indexers are failing, which is usually why nothing new is being found:
+
+1. In Prowlarr, copy the API key from **Settings → General**.
+2. Open **Prowlarr** in Media Manager's sidebar, enter the address (for example `http://10.99.1.206:9696`) and the key.
+3. Click **Test Prowlarr**, then **Save changes**.
+
+Media Manager checks every 5 minutes. When Prowlarr has paused indexers after errors, the dashboard and the top of the page say which, and you get a notification once it has lasted past your notification delay.
+
+### Pulsarr (optional)
+
+Connect Pulsarr to see who asked for each title, and to catch requests that were never found:
+
+1. In Pulsarr, create an API key in its settings (API keys).
+2. Open **Pulsarr** in Media Manager's sidebar, enter the address (for example `http://10.99.1.207:3003`) and the key.
+3. Click **Test Pulsarr**, then **Save changes**.
+
+Downloads then show **Requested by** and the time it was requested. Requests waiting for approval in Pulsarr, or sent to Radarr/Sonarr but not grabbed yet, appear under **Waiting for a release**.
+
 ## Following downloads
 
 The **Downloads** page follows each download from the moment Radarr or Sonarr grabs it until it's in your library:
@@ -264,6 +296,7 @@ You're notified when:
 - **Radarr or Sonarr imports keep failing**, for example because the app is down or its IP changed.
 - **ClamAV can't scan downloads.**
 - **A download is stalled or has an error** in qBittorrent.
+- **Indexers are failing** in Prowlarr (with the Prowlarr connection).
 - **Something is ready to watch** in Plex (with the Plex connection; turn off with **Tell me when something is ready to watch**).
 - **Each problem is fixed** ("Resolved: …").
 
@@ -275,7 +308,7 @@ To send a notification, Media Manager briefly starts a helper container from its
 
 - **Sidebar dots** (checked every minute and after saving):
   - **Folders:** green when the downloads folder is readable, the quarantine folder writable, and both `Movies` and `TV` exist; yellow if `Movies` or `TV` is missing; red if the folders can't be read or written.
-  - **Scanner, Radarr, Sonarr, qBittorrent, Plex:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
+  - **Scanner, Radarr, Sonarr, qBittorrent, Plex, Prowlarr, Pulsarr:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
   - **VPN Guard:** green when protected, yellow while waiting or checking, red when a check failed or apps were stopped.
 - **Top of the Media Manager page:** shows "Everything is working" (green), or the current problem and how long it has lasted (orange). It turns red if VPN Guard has stopped apps.
 - **Docker health check:** Docker marks Media Manager **unhealthy** when a problem has lasted past the notification delay, or when VPN Guard has stopped apps. Recent Unraid versions show this on the Docker page.
@@ -303,6 +336,8 @@ To send a notification, Media Manager briefly starts a helper container from its
 | Imports happen before scanning | Turn off **Completed Download Handling** in Radarr and Sonarr ([how](#turn-off-importing-in-radarr-and-sonarr)). |
 | VPN Guard shows **Waiting for … to start** | The checked container is stopped. Start it, or check **Media Manager (this app)** instead. |
 | VPN Guard stops apps although the VPN works | Make sure you're on 1.1.2 or later, then pick the right [container to check](#choose-what-to-check). |
+| qBittorrent test says it's **blocking this address** | qBittorrent banned Media Manager after failed sign-ins. Restart qBittorrent to clear it, then click **Test qBittorrent** once. |
+| Pulsarr test says **HTTP 404** or **a web page instead of data** | Check the address is Pulsarr's own (usually port 3003), without any path after it. |
 | Sign-in says **Too many failed sign-ins** | Wait 15 minutes. It pauses after 5 wrong passwords from the same address. |
 | Question mark instead of the app icon in Unraid | Edit the container and set **Icon URL** (Advanced View) to `https://raw.githubusercontent.com/DotumZane/media-manager/main/icon.png`. |
 

@@ -2,7 +2,8 @@ const form = document.querySelector("#settings-form");
 const saveButton = document.querySelector("#save-button");
 const saveState = document.querySelector("#save-state");
 const activityPageSize = 15;
-let activePage = "folders";
+let activePage = "dashboard";
+let dashboardTimer = null;
 let activityView = "history";
 let vpnContainers = [];
 let vpnConfigContainers = [];
@@ -20,10 +21,25 @@ const settingNames = [
   "settle_seconds", "import_retry_seconds", "vpn_check_container",
   "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
   "notify_after_minutes", "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
-  "plex_url", "plex_token",
+  "plex_url", "plex_token", "prowlarr_url", "prowlarr_api_key", "pulsarr_url", "pulsarr_api_key",
 ];
 
 const pages = {
+  dashboard: {
+    kicker: "OVERVIEW / DASHBOARD",
+    title: "Dashboard",
+    description: "What's on its way, where it is, and anything that needs you.",
+  },
+  prowlarr: {
+    kicker: "INTEGRATIONS / PROWLARR",
+    title: "Prowlarr",
+    description: "Connect Prowlarr to be warned when indexers stop working.",
+  },
+  pulsarr: {
+    kicker: "INTEGRATIONS / PULSARR",
+    title: "Pulsarr",
+    description: "Connect Pulsarr to see who requested each title and what hasn't been found yet.",
+  },
   folders: {
     kicker: "CONFIGURATION / FOLDERS",
     title: "Folders",
@@ -92,6 +108,8 @@ function formSettings() {
   values.clear_sonarr_api_key = form.elements.clear_sonarr_api_key.checked;
   values.clear_qbittorrent_password = form.elements.clear_qbittorrent_password.checked;
   values.clear_plex_token = form.elements.clear_plex_token.checked;
+  values.clear_prowlarr_api_key = form.elements.clear_prowlarr_api_key.checked;
+  values.clear_pulsarr_api_key = form.elements.clear_pulsarr_api_key.checked;
   values.notify_ready = form.elements.notify_ready.checked;
   return values;
 }
@@ -137,6 +155,11 @@ function showPage(name) {
   document.querySelector("#page-description").textContent = page.description;
   if (name === "activity") loadActivity();
   window.clearInterval(downloadsTimer);
+  window.clearInterval(dashboardTimer);
+  if (name === "dashboard") {
+    loadDashboard();
+    dashboardTimer = window.setInterval(loadDashboard, 5000);
+  }
   if (name === "downloads") {
     loadDownloads();
     downloadsTimer = window.setInterval(loadDownloads, 5000);
@@ -623,6 +646,8 @@ function fillSettings(settings) {
   setKeyState("Sonarr", settings.sonarr_api_key_set);
   setKeyState("qBittorrent", settings.qbittorrent_password_set, ["Password saved", "No password saved"]);
   setKeyState("Plex", settings.plex_token_set, ["Token saved", "No token saved"]);
+  setKeyState("Prowlarr", settings.prowlarr_api_key_set);
+  setKeyState("Pulsarr", settings.pulsarr_api_key_set);
 }
 
 async function loadSettings() {
@@ -664,6 +689,10 @@ form.addEventListener("submit", async (event) => {
     form.elements.clear_qbittorrent_password.checked = false;
     form.elements.plex_token.value = "";
     form.elements.clear_plex_token.checked = false;
+    for (const name of ["prowlarr", "pulsarr"]) {
+      form.elements[name + "_api_key"].value = "";
+      form.elements["clear_" + name + "_api_key"].checked = false;
+    }
     savedSignature = signature();
     checkSavedSetup();
     updateDirtyState();
@@ -721,7 +750,8 @@ function took(from, to) {
 
 function timelineText(timeline) {
   const parts = [];
-  if (timeline.grabbed) parts.push(`Grabbed ${clockTime(timeline.grabbed)}`);
+  if (timeline.requested) parts.push(`Requested ${clockTime(timeline.requested)}`);
+  if (timeline.grabbed) parts.push(`${parts.length ? "grabbed" : "Grabbed"} ${clockTime(timeline.grabbed)}`);
   if (timeline.downloaded) {
     parts.push(timeline.grabbed && timeline.downloaded > timeline.grabbed
       ? `downloaded in ${took(timeline.grabbed, timeline.downloaded)}` : `downloaded ${clockTime(timeline.downloaded)}`);
@@ -768,7 +798,8 @@ function renderDownload(item) {
   }
   titles.append(title);
   if (item.release && item.release !== item.title) titles.append(createTextElement("small", "download-release", item.release));
-  const meta = [item.app, item.quality, formatBytes(item.size), item.indexer && `from ${item.indexer}`]
+  const meta = [item.requested_by && `Requested by ${item.requested_by}`, item.app, item.quality,
+    formatBytes(item.size), item.indexer && `from ${item.indexer}`]
     .filter(Boolean).join(" · ");
   if (meta) titles.append(createTextElement("small", "download-meta", meta));
   head.append(titles);
@@ -834,6 +865,172 @@ async function loadDownloads() {
 
 document.querySelector("#downloads-all").addEventListener("change", loadDownloads);
 
+// ---- Dashboard ----
+const PIPELINE = [
+  ["requested", "Requested", "Searching"],
+  ["grabbed", "Grabbed", "Grabbed"],
+  ["downloading", "Downloading", "Downloading"],
+  ["checked", "Checked", "Being checked"],
+  ["imported", "Imported", "Importing"],
+  ["plex", "In Plex", "Adding to Plex"],
+];
+
+function pipelineStages(item, plexOn) {
+  const states = item.kind === "request"
+    ? { requested: item.level === "warning" ? "warning" : "current" }
+    : { requested: "done", ...item.stages };
+  return PIPELINE.filter(([key]) => key !== "plex" || plexOn)
+    .map(([key, label, doing]) => ({ key, label, doing, state: states[key] || "todo" }));
+}
+
+function dashRow(item, plexOn) {
+  const row = document.createElement("article");
+  row.className = "dash-row level-" + item.level;
+  const stages = pipelineStages(item, plexOn);
+  const currentIndex = stages.findIndex((stage) => !["done", "skip"].includes(stage.state));
+  const current = currentIndex >= 0 ? stages[currentIndex] : stages[stages.length - 1];
+
+  const top = document.createElement("div");
+  top.className = "dash-row-top";
+  const titles = document.createElement("div");
+  titles.className = "dash-row-title";
+  const title = createTextElement("strong", "", item.title || item.release || "Unknown");
+  if (item.episodes && item.episodes.length) {
+    const episodes = item.episode_count > 3 ? `${item.episode_count} episodes` : item.episodes.join(", ");
+    title.append(" ", createTextElement("span", "download-episodes", episodes));
+  }
+  titles.append(title);
+  const meta = [item.requested_by && `Requested by ${item.requested_by}`, item.app, item.quality].filter(Boolean).join(" · ");
+  if (meta) titles.append(createTextElement("small", "dash-row-meta", meta));
+
+  const now = document.createElement("div");
+  now.className = "dash-row-now";
+  let headline = current.doing;
+  let detail = `Step ${Math.min(currentIndex >= 0 ? currentIndex + 1 : stages.length, stages.length)} of ${stages.length}`;
+  if (current.key === "downloading" && item.kind !== "request") {
+    headline = `Downloading ${Math.floor((item.progress || 0) * 100)}%`;
+    detail = [formatEta(item.eta), item.speed ? `${formatBytes(item.speed)}/s` : ""].filter(Boolean).join(" · ") || detail;
+  }
+  if (item.kind === "request") {
+    headline = item.headline || "Searching";
+    detail = item.requested_at ? `since ${clockTime(item.requested_at)}` : detail;
+  }
+  if (current.state === "error") headline = `${current.label}: problem`;
+  now.append(createTextElement("strong", "", headline), createTextElement("small", "", detail));
+  top.append(titles, now);
+  row.append(top);
+
+  const track = document.createElement("ol");
+  track.className = "dash-steps";
+  track.style.gridTemplateColumns = `repeat(${stages.length}, minmax(0, 1fr))`;
+  for (const stage of stages) {
+    const step = document.createElement("li");
+    step.className = "dash-step dash-step-" + stage.state;
+    step.title = `${stage.label}: ${stage.state === "todo" ? "not yet" : stage.state}`;
+    const fill = document.createElement("span");
+    if (stage.state === "current") {
+      const fraction = stage.key === "downloading" ? Math.max(0.04, item.progress || 0) : 0.5;
+      fill.style.width = `${Math.round(fraction * 100)}%`;
+    }
+    step.append(fill, createTextElement("small", "", stage.label));
+    track.append(step);
+  }
+  row.append(track);
+
+  if (item.kind === "request" || ["warning", "error", "waiting"].includes(item.level)) {
+    row.append(createTextElement("p", "dash-row-status", item.status));
+  }
+  for (const message of item.messages || []) row.append(createTextElement("small", "download-message", message));
+  return row;
+}
+
+function dashReadyRow(item) {
+  const row = document.createElement("article");
+  row.className = "dash-ready-row level-" + item.level;
+  const title = createTextElement("strong", "", item.title || item.release || "Unknown");
+  if (item.episodes && item.episodes.length) {
+    const episodes = item.episode_count > 3 ? `${item.episode_count} episodes` : item.episodes.join(", ");
+    title.append(" ", createTextElement("span", "download-episodes", episodes));
+  }
+  const timeline = item.timeline || {};
+  const when = timeline.plex ? `Ready to watch · ${clockTime(timeline.plex)}`
+    : timeline.imported ? `Imported · ${clockTime(timeline.imported)}`
+      : item.level === "error" ? item.status : `Finished · ${clockTime(item.finished_at)}`;
+  const side = createTextElement("small", "", [item.requested_by && `for ${item.requested_by}`, when].filter(Boolean).join(" · "));
+  row.append(title, side);
+  return row;
+}
+
+function setDashList(listId, cardId, items, render, emptyId) {
+  const list = document.querySelector(listId);
+  list.replaceChildren(...items.map(render));
+  if (cardId) document.querySelector(cardId).hidden = !items.length;
+  if (emptyId) document.querySelector(emptyId).hidden = items.length > 0;
+}
+
+async function loadDashboard() {
+  if (activePage !== "dashboard") return;
+  const sources = document.querySelector("#dash-sources");
+  try {
+    const data = await requestJSON("/api/dashboard");
+    const plexOn = Boolean(data.plex);
+    const items = data.items || [];
+    const requests = (data.requests || []).map((item) => ({ ...item, kind: "request" }));
+    const day = 24 * 60 * 60;
+    const nowSeconds = Date.now() / 1000;
+
+    const attention = [
+      ...items.filter((item) => !item.finished && ["error", "warning"].includes(item.level)),
+      ...items.filter((item) => item.finished && item.level === "error" && nowSeconds - item.finished_at < day),
+      ...requests.filter((item) => item.level === "warning"),
+    ];
+    const progress = items.filter((item) => !item.finished && !["error", "warning"].includes(item.level));
+    const waiting = requests.filter((item) => item.level !== "warning");
+    const ready = items.filter((item) => item.finished && item.level !== "error" && nowSeconds - item.finished_at < day)
+      .sort((a, b) => b.finished_at - a.finished_at);
+
+    setDashList("#dash-attention", "#dash-attention-card", attention, (item) => dashRow(item, plexOn));
+    setDashList("#dash-progress", null, progress, (item) => dashRow(item, plexOn), "#dash-progress-empty");
+    setDashList("#dash-requests", "#dash-requests-card", waiting, (item) => dashRow(item, plexOn));
+    setDashList("#dash-ready", "#dash-ready-card", ready, dashReadyRow);
+
+    const indexerProblems = (data.indexers && data.indexers.failing) || [];
+    document.querySelector("#dash-count-progress").textContent = progress.length;
+    document.querySelector("#dash-count-requests").textContent = waiting.length;
+    document.querySelector("#dash-count-attention").textContent = attention.length + indexerProblems.length;
+    document.querySelector("#dash-count-ready").textContent = ready.length;
+    document.querySelector(".dash-stat.attention").classList.toggle("has-problems", attention.length + indexerProblems.length > 0);
+
+    const indexers = document.querySelector("#dash-indexers");
+    if (data.indexers) {
+      const { total, failing } = data.indexers;
+      indexers.hidden = false;
+      indexers.className = "dash-indexers" + (failing.length ? " failing" : "");
+      indexers.textContent = failing.length
+        ? `Prowlarr: ${failing.length} of ${total} indexers failing (${failing.map((f) => f.name).join(", ")}). Radarr and Sonarr can't search ${failing.length >= total ? "anything" : "those"} until they recover.`
+        : `Prowlarr: all ${total} indexer${total === 1 ? "" : "s"} working.`;
+    } else {
+      indexers.hidden = true;
+    }
+
+    const problems = Object.values(data.sources || {})
+      .filter((source) => !source.ok && source.configured !== false && source.message)
+      .map((source) => source.message);
+    sources.replaceChildren(...problems.map((text) => createTextElement("p", "downloads-source-error", text)));
+    sources.hidden = !problems.length;
+  } catch (error) {
+    sources.hidden = false;
+    sources.replaceChildren(createTextElement("p", "downloads-source-error", error.message));
+  }
+}
+
+for (const stat of document.querySelectorAll("[data-dash-jump]")) {
+  stat.addEventListener("click", () => {
+    const card = document.querySelector("#" + stat.dataset.dashJump);
+    if (card && !card.hidden) card.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
 // Folders and Scanner dots: a live check of the saved settings.
 // green = working, yellow ("warning") = set up but not connected,
 // red ("problem") = not set up or a folder problem.
@@ -844,6 +1041,8 @@ const setupChecks = [
   { test: "sonarr", dot: "#sonarr-nav-status", good: "Connected to Sonarr", failure: "warning" },
   { test: "qbittorrent", dot: "#qbittorrent-nav-status", good: "Connected to qBittorrent", failure: "warning" },
   { test: "plex", dot: "#plex-nav-status", good: "Connected to Plex", failure: "warning" },
+  { test: "prowlarr", dot: "#prowlarr-nav-status", good: "Connected to Prowlarr", failure: "warning" },
+  { test: "pulsarr", dot: "#pulsarr-nav-status", good: "Connected to Pulsarr", failure: "warning" },
 ];
 
 async function checkSavedSetup() {
@@ -873,5 +1072,9 @@ async function checkSavedSetup() {
 
 window.setInterval(checkSavedSetup, 60000);
 
-showPage("folders");
+for (const button of document.querySelectorAll("[data-go-page]")) {
+  button.addEventListener("click", () => showPage(button.dataset.goPage));
+}
+
+showPage("dashboard");
 loadSettings().then(checkSavedSetup);

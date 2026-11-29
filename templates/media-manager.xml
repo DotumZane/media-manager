@@ -14,6 +14,8 @@ Clean media goes on to Radarr or Sonarr automatically. Anything rejected stays w
 
 Everything is set up from a simple web page with built-in connection tests, and an activity log shows every download it has checked.
 
+A dashboard follows every request from Requested to ready-to-watch, using Radarr, Sonarr and optionally qBittorrent, Plex, Pulsarr and Prowlarr, and flags anything stuck.
+
 Optional VPN Guard watches your download client's VPN. If the VPN drops, it stops the apps you choose, and it can start them again once the VPN has been stable for a while.</Overview>
   <Support>https://github.com/DotumZane/media-manager/issues</Support>
   <Project>https://github.com/DotumZane/media-manager</Project>
@@ -22,6 +24,12 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.8.0 (2026-11-29)
+- Dashboard: Media Manager now opens on a dashboard showing everything on its way with its current step and progress, what needs attention, what's waiting for a release and what finished today.
+- Requested step: movies added to Radarr and episodes that aired recently but haven't downloaded are listed, with a warning when nothing has been found after a while.
+- Pulsarr (optional): shows who requested each title, and requests waiting for approval or a release.
+- Prowlarr (optional): warns, on the dashboard and by notification, when indexers are failing.
+
 ### 1.7.2 (2026-11-29)
 - qBittorrent: after a failed sign-in, Media Manager stops signing in on its own (the Downloads page and tracker used to retry every few seconds, which got it banned by qBittorrent). Click Test, or change the settings, to try again.
 
