@@ -145,6 +145,7 @@ function historyStatus(item) {
   if (item.result === "REJECTED") return { label: "Rejected", className: "rejected" };
   if (item.import_state === "IMPORTED" || item.result === "IMPORTED") return { label: "Imported", className: "complete" };
   if (item.import_state === "RETRY") return { label: "Import retry", className: "attention" };
+  if (item.import_state === "BLOCKED") return { label: "Needs attention", className: "attention" };
   if (item.import_state === "QUEUED") return { label: "Import queued", className: "working" };
   if (item.import_state === "PENDING") return { label: "Waiting to import", className: "waiting" };
   return { label: "Approved", className: "complete" };
@@ -165,14 +166,12 @@ function renderHistory(items) {
       createTextElement("span", "activity-category", category),
       createTextElement("strong", "activity-name", parts.join("/") || item.job || "Unknown item"),
     );
-    const importApp = category === "Movies" ? "Radarr" : "Sonarr";
     if (item.import_state === "RETRY" && item.import_error) {
       media.append(createTextElement("small", "activity-error", item.import_error));
-    } else if (item.import_state === "QUEUED" && item.attempts >= 3) {
-      media.append(createTextElement(
-        "small", "activity-hint",
-        `${importApp} accepted the import request but hasn't moved the files yet. If this doesn't clear, check ${importApp}'s log (for example for "Permission denied").`,
-      ));
+    } else if (item.import_state === "BLOCKED" && item.import_note) {
+      media.append(createTextElement("small", "activity-error", item.import_note));
+    } else if (item.import_state === "QUEUED" && item.import_note) {
+      media.append(createTextElement("small", "activity-hint", item.import_note));
     }
 
     const statusColumn = document.createElement("div");

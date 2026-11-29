@@ -330,8 +330,11 @@ CREATE INDEX IF NOT EXISTS activity_events_timestamp
 ON activity_events(timestamp)
 """)
 
-if "last_error" not in {row[1] for row in db.execute("PRAGMA table_info(imports)")}:
+_import_columns = {row[1] for row in db.execute("PRAGMA table_info(imports)")}
+if "last_error" not in _import_columns:
     db.execute("ALTER TABLE imports ADD COLUMN last_error TEXT")
+if "note" not in _import_columns:
+    db.execute("ALTER TABLE imports ADD COLUMN note TEXT")
 
 db.commit()
 
@@ -1528,7 +1531,7 @@ def log(msg):
     print(f"[{timestamp}] {msg}", flush=True)
 
     upper = msg.upper()
-    if upper.startswith(("ERROR", "REJECTED", "IMPORT RETRY", "LOGIN LOCKED")):
+    if upper.startswith(("ERROR", "REJECTED", "IMPORT RETRY", "IMPORT BLOCKED", "LOGIN LOCKED")):
         level = "error"
     elif upper.startswith("SCAN RETRY"):
         level = "working"
@@ -1732,7 +1735,7 @@ def get_media_history(limit, offset, search):
         ).fetchone()[0]
         rows = db.execute(
             """
-            SELECT j.job, j.result, j.timestamp, i.state, i.attempts, i.last_error
+            SELECT j.job, j.result, j.timestamp, i.state, i.attempts, i.last_error, i.note
             FROM jobs AS j
             LEFT JOIN imports AS i ON i.signature = j.signature
             WHERE (? = '' OR j.job LIKE ? COLLATE NOCASE OR j.result LIKE ? COLLATE NOCASE)
@@ -1761,6 +1764,7 @@ def get_media_history(limit, offset, search):
             "import_state": row[3],
             "attempts": row[4] or 0,
             "import_error": row[5] or "",
+            "import_note": row[6] or "",
         }
         for row in rows
     ]
@@ -2191,6 +2195,79 @@ def log_import_round(failures, accepted, now):
         problem_clear(f"imports:{app}", f"{app} is accepting imports again.")
 
 
+BLOCKED_RECHECK_SECONDS = 60 * 60
+MAX_RETRY_DELAY_SECONDS = 60 * 60
+
+
+def retry_delay(state, attempts):
+    """Every IMPORT_RETRY_SECONDS at first; slower once an app has accepted it."""
+    if state == "BLOCKED":
+        return BLOCKED_RECHECK_SECONDS
+    if state == "QUEUED" and attempts > 1:
+        return min(IMPORT_RETRY_SECONDS * 2 ** (attempts - 1), max(IMPORT_RETRY_SECONDS, MAX_RETRY_DELAY_SECONDS))
+    return IMPORT_RETRY_SECONDS
+
+
+def rejection_texts(item):
+    texts = []
+    for rejection in item.get("rejections") or []:
+        text = rejection.get("reason") if isinstance(rejection, dict) else rejection
+        if text and str(text) not in texts:
+            texts.append(str(text))
+    return texts
+
+
+def arr_rejections(category, destination):
+    """Ask Radarr/Sonarr why the files left in a Pending folder won't import.
+
+    Returns {file name: [reasons]} for the files still there (empty list =
+    the app would import it), or None if the app couldn't be asked.
+    """
+    app, base_url, api_key, _command, import_path = arr_details(category, destination)
+    if not base_url or not api_key:
+        return None
+    request = urllib.request.Request(
+        f"{base_url}/api/v3/manualimport?folder={quote(import_path, safe='')}&filterExistingFiles=false",
+        headers={"X-Api-Key": api_key, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            items = json.loads(response.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if not isinstance(items, list):
+        return None
+    reasons = {}
+    for item in items:
+        if isinstance(item, dict) and item.get("path"):
+            reasons[str(item["path"]).replace("\\", "/").rsplit("/", 1)[-1]] = rejection_texts(item)
+    remaining = {path.name for path in Path(destination).rglob("*") if path.is_file()}
+    return {name: reasons.get(name, []) for name in remaining}
+
+
+def blocked_note(app, rejections):
+    unique = []
+    for texts in rejections.values():
+        for text in texts:
+            if text not in unique:
+                unique.append(text)
+    files = len(rejections)
+    return f"{app} won't import {files} file{'s' if files != 1 else ''}: " + "; ".join(unique[:3])
+
+
+def update_blocked_problem():
+    with DB_LOCK:
+        count = db.execute("SELECT COUNT(*) FROM imports WHERE state='BLOCKED'").fetchone()[0]
+    if count:
+        problem_set(
+            "imports:blocked",
+            f"{count} download{'s' if count != 1 else ''} need{'s' if count == 1 else ''} attention",
+            "Radarr or Sonarr won't import them. The reasons are on the Activity page.",
+        )
+    else:
+        problem_clear("imports:blocked", "No downloads are waiting on Radarr or Sonarr decisions any more.")
+
+
 def process_pending_imports():
 
     with DB_LOCK:
@@ -2292,10 +2369,28 @@ def process_pending_imports():
 
             continue
 
-        if now - last_attempt < IMPORT_RETRY_SECONDS:
+        if now - last_attempt < retry_delay(state, attempts):
             continue
 
         app = import_app(category)
+
+        if state in ("QUEUED", "BLOCKED"):
+            # The app accepted earlier requests but files are still here:
+            # ask it why before sending the same request again.
+            rejections = arr_rejections(category, destination)
+            if rejections and all(rejections.values()):
+                note = blocked_note(app, rejections)
+                with DB_LOCK:
+                    db.execute(
+                        "UPDATE imports SET state='BLOCKED', last_attempt=?, note=? WHERE signature=?",
+                        (now, note, signature),
+                    )
+                    db.commit()
+                if state != "BLOCKED":
+                    log(f"IMPORT BLOCKED {job}: {note}. Checking again every hour.")
+                continue
+            if state == "BLOCKED":
+                log(f"IMPORT UNBLOCKED {job}: {app} will now import it.")
         problem = failures.get(app)
         if problem and problem["skip"]:
             # The app is not answering; don't wait on it again this round.
@@ -2315,10 +2410,15 @@ def process_pending_imports():
                 db.execute(
                     """
                     UPDATE imports
-                    SET state='QUEUED', attempts=attempts+1, last_attempt=?, last_error=NULL
+                    SET state='QUEUED', attempts=attempts+1, last_attempt=?, last_error=NULL, note=?
                     WHERE signature=?
                     """,
-                    (now, signature),
+                    (
+                        now,
+                        f"{app} accepted the import but hasn't moved the files yet. If this doesn't clear, "
+                        f"check {app}'s log (System → Logs)." if attempts >= 2 else None,
+                        signature,
+                    ),
                 )
                 db.commit()
 
@@ -2340,6 +2440,7 @@ def process_pending_imports():
                 problem["skip"] = True
 
     log_import_round(failures, accepted, now)
+    update_blocked_problem()
 
 
 def process_job(category, entry):
