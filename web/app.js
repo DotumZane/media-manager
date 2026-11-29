@@ -8,6 +8,7 @@ let vpnContainers = [];
 let vpnConfigContainers = [];
 let vpnConfigCheckContainer = "";
 let vpnRefreshTimer = null;
+let downloadsTimer = null;
 let activityOffset = 0;
 let activityTotal = 0;
 let activityRequestId = 0;
@@ -18,7 +19,7 @@ const settingNames = [
   "sonarr_url", "sonarr_api_key", "sonarr_import_root", "scan_interval",
   "settle_seconds", "import_retry_seconds", "vpn_check_container",
   "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
-  "notify_after_minutes",
+  "notify_after_minutes", "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
 ];
 
 const pages = {
@@ -41,6 +42,16 @@ const pages = {
     kicker: "INTEGRATIONS / SONARR",
     title: "Sonarr",
     description: "Connect TV episode imports and choose the folder Sonarr uses for staged files.",
+  },
+  qbittorrent: {
+    kicker: "INTEGRATIONS / QBITTORRENT",
+    title: "qBittorrent",
+    description: "Connect qBittorrent so downloads can be followed live.",
+  },
+  downloads: {
+    kicker: "MONITORING / DOWNLOADS",
+    title: "Downloads",
+    description: "Follow each download from Radarr or Sonarr through qBittorrent, Media Manager's checks and into your library.",
   },
   activity: {
     kicker: "MONITORING / ACTIVITY",
@@ -73,6 +84,7 @@ function formSettings() {
   );
   values.clear_radarr_api_key = form.elements.clear_radarr_api_key.checked;
   values.clear_sonarr_api_key = form.elements.clear_sonarr_api_key.checked;
+  values.clear_qbittorrent_password = form.elements.clear_qbittorrent_password.checked;
   return values;
 }
 
@@ -116,6 +128,11 @@ function showPage(name) {
   document.querySelector("#page-title").textContent = page.title;
   document.querySelector("#page-description").textContent = page.description;
   if (name === "activity") loadActivity();
+  window.clearInterval(downloadsTimer);
+  if (name === "downloads") {
+    loadDownloads();
+    downloadsTimer = window.setInterval(loadDownloads, 5000);
+  }
   if (name === "vpn-guard") {
     loadVpnData();
     window.clearInterval(vpnRefreshTimer);
@@ -448,11 +465,11 @@ document.querySelector("#vpn-rearm").addEventListener("click", async (event) => 
   }
 });
 
-function setKeyState(service, saved) {
+function setKeyState(service, saved, labels = ["Key saved", "Key not set"]) {
   const key = service.toLowerCase();
   const pill = document.querySelector("#" + key + "-key-state");
   const clear = document.querySelector("#" + key + "-clear-wrap");
-  pill.textContent = saved ? "Key saved" : "Key not set";
+  pill.textContent = saved ? labels[0] : labels[1];
   pill.classList.toggle("saved", saved);
   clear.hidden = !saved;
 }
@@ -595,6 +612,7 @@ function fillSettings(settings) {
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
   setKeyState("Radarr", settings.radarr_api_key_set);
   setKeyState("Sonarr", settings.sonarr_api_key_set);
+  setKeyState("qBittorrent", settings.qbittorrent_password_set, ["Password saved", "No password saved"]);
 }
 
 async function loadSettings() {
@@ -632,6 +650,8 @@ form.addEventListener("submit", async (event) => {
     form.elements.sonarr_api_key.value = "";
     form.elements.clear_radarr_api_key.checked = false;
     form.elements.clear_sonarr_api_key.checked = false;
+    form.elements.qbittorrent_password.value = "";
+    form.elements.clear_qbittorrent_password.checked = false;
     savedSignature = signature();
     checkSavedSetup();
     updateDirtyState();
@@ -664,6 +684,113 @@ for (const button of document.querySelectorAll("[data-test]")) {
   });
 }
 
+// ---- Downloads page ----
+const STAGES = [
+  ["grabbed", "Grabbed"],
+  ["downloading", "Downloading"],
+  ["checked", "Checked"],
+  ["imported", "Imported"],
+];
+
+function formatBytes(bytes) {
+  if (!bytes) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function formatEta(seconds) {
+  if (!seconds) return "";
+  if (seconds < 60) return "under a minute left";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} h ${minutes % 60} min left`;
+}
+
+function renderDownload(item) {
+  const card = document.createElement("article");
+  card.className = "download-card level-" + item.level;
+
+  const head = document.createElement("div");
+  head.className = "download-head";
+  const titles = document.createElement("div");
+  titles.className = "download-titles";
+  const title = createTextElement("strong", "download-title", item.title || item.release || "Unknown download");
+  if (item.episodes.length) {
+    const episodes = item.episode_count > 3 ? `${item.episode_count} episodes` : item.episodes.join(", ");
+    title.append(" ", createTextElement("span", "download-episodes", episodes));
+  }
+  titles.append(title);
+  if (item.release && item.release !== item.title) titles.append(createTextElement("small", "download-release", item.release));
+  const meta = [item.app, item.quality, formatBytes(item.size), item.indexer && `from ${item.indexer}`]
+    .filter(Boolean).join(" · ");
+  if (meta) titles.append(createTextElement("small", "download-meta", meta));
+  head.append(titles);
+  card.append(head);
+
+  const track = document.createElement("ol");
+  track.className = "download-stages";
+  for (const [key, label] of STAGES) {
+    const state = item.stages[key] || "todo";
+    const step = createTextElement("li", "stage stage-" + state, label);
+    step.setAttribute("aria-label", `${label}: ${state}`);
+    track.append(step);
+  }
+  card.append(track);
+
+  if (item.stages.downloading === "current" || (item.stages.downloading !== "done" && item.progress > 0)) {
+    const bar = document.createElement("div");
+    bar.className = "download-bar";
+    const fill = document.createElement("span");
+    fill.style.width = `${Math.round(item.progress * 1000) / 10}%`;
+    bar.append(fill);
+    card.append(bar);
+    const numbers = [`${Math.floor(item.progress * 100)}%`,
+      item.speed ? `${formatBytes(item.speed)}/s` : "", formatEta(item.eta)].filter(Boolean).join(" · ");
+    card.append(createTextElement("small", "download-numbers", numbers));
+  }
+
+  card.append(createTextElement("p", "download-status", item.status));
+  for (const message of item.messages) card.append(createTextElement("small", "download-message", message));
+  return card;
+}
+
+async function loadDownloads() {
+  if (activePage !== "downloads") return;
+  const list = document.querySelector("#downloads-list");
+  const empty = document.querySelector("#downloads-empty");
+  const sources = document.querySelector("#downloads-sources");
+  const all = document.querySelector("#downloads-all").checked ? "?all=1" : "";
+  try {
+    const response = await requestJSON("/api/downloads" + all);
+    const problems = Object.values(response.sources || {})
+      .filter((source) => !source.ok && source.configured !== false)
+      .map((source) => source.message);
+    const notSetUp = Object.entries(response.sources || {})
+      .filter(([, source]) => source.configured === false).map(([name]) => name);
+    sources.replaceChildren();
+    for (const text of problems) sources.append(createTextElement("p", "downloads-source-error", text));
+    if (notSetUp.length) {
+      sources.append(createTextElement("p", "downloads-source-note",
+        `Not connected: ${notSetUp.join(", ")}. Set ${notSetUp.length === 1 ? "it" : "them"} up in the sidebar to see more here.`));
+    }
+    sources.hidden = !sources.childElementCount;
+    list.replaceChildren(...(response.items || []).map(renderDownload));
+    empty.hidden = Boolean(response.items && response.items.length);
+  } catch (error) {
+    sources.hidden = false;
+    sources.replaceChildren(createTextElement("p", "downloads-source-error", error.message));
+  }
+}
+
+document.querySelector("#downloads-all").addEventListener("change", loadDownloads);
+
 // Folders and Scanner dots: a live check of the saved settings.
 // green = working, yellow ("warning") = set up but not connected,
 // red ("problem") = not set up or a folder problem.
@@ -672,6 +799,7 @@ const setupChecks = [
   { test: "clamav", dot: "#scanner-nav-status", good: "ClamAV is responding", failure: "warning" },
   { test: "radarr", dot: "#radarr-nav-status", good: "Connected to Radarr", failure: "warning" },
   { test: "sonarr", dot: "#sonarr-nav-status", good: "Connected to Sonarr", failure: "warning" },
+  { test: "qbittorrent", dot: "#qbittorrent-nav-status", good: "Connected to qBittorrent", failure: "warning" },
 ];
 
 async function checkSavedSetup() {

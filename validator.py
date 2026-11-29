@@ -18,7 +18,7 @@ from http.cookies import SimpleCookie
 from urllib.error import HTTPError, URLError
 from pathlib import Path
 from datetime import datetime
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 STATE = Path(os.getenv("STATE_DIR", "/state")).expanduser()
 CONFIG_FILE = STATE / "config.json"
@@ -63,6 +63,9 @@ def default_settings():
         "vpn_failure_threshold": "3",
         "vpn_auto_restart": False,
         "vpn_restart_after_minutes": "10",
+        "qbittorrent_url": os.getenv("QBITTORRENT_URL", ""),
+        "qbittorrent_username": os.getenv("QBITTORRENT_USERNAME", ""),
+        "qbittorrent_password": os.getenv("QBITTORRENT_PASSWORD", ""),
         "notify_enabled": False,
         "notify_after_minutes": "15",
     }
@@ -75,6 +78,7 @@ def normalize_settings(raw):
     string_fields = (
         "input_path", "quarantine_path", "clamav_host", "clamav_scan_root",
         "radarr_url", "radarr_api_key", "sonarr_url", "sonarr_api_key",
+        "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
         "radarr_import_root", "sonarr_import_root",
     )
     for field in string_fields:
@@ -139,7 +143,7 @@ def normalize_settings(raw):
         if not minimum <= settings[field] <= maximum:
             raise ValueError(f"{field.replace('_', ' ').capitalize()} is outside the allowed range.")
 
-    for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr")):
+    for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr"), ("qbittorrent_url", "qBittorrent")):
         value = settings[field].rstrip("/")
         if value:
             parsed = urlsplit(value)
@@ -339,7 +343,7 @@ if "note" not in _import_columns:
 db.commit()
 
 
-SECRET_FIELDS = ("radarr_api_key", "sonarr_api_key")
+SECRET_FIELDS = ("radarr_api_key", "sonarr_api_key", "qbittorrent_password")
 
 
 def public_settings():
@@ -347,6 +351,7 @@ def public_settings():
         result = {key: value for key, value in CONFIG.items() if key not in SECRET_FIELDS}
         result["radarr_api_key_set"] = bool(CONFIG["radarr_api_key"])
         result["sonarr_api_key_set"] = bool(CONFIG["sonarr_api_key"])
+        result["qbittorrent_password_set"] = bool(CONFIG["qbittorrent_password"])
         return result
 
 
@@ -1387,6 +1392,12 @@ class SetupHandler(BaseHTTPRequestHandler):
                     "message": docker_connection_message(exc),
                 })
             return
+        if path == "/api/downloads":
+            include_all = parse_qs(urlsplit(self.path).query).get("all", ["0"])[0] == "1"
+            with CONFIG_LOCK:
+                settings = dict(CONFIG)
+            self.send_json(200, {"ok": True, **build_downloads(settings, include_all)})
+            return
         if path == "/api/vpn/status":
             self.send_json(200, {"ok": True, "status": read_vpn_status()})
             return
@@ -1526,6 +1537,8 @@ class SetupHandler(BaseHTTPRequestHandler):
                 result = test_arr_connection("Radarr", candidate)
             elif path == "/api/test/sonarr":
                 result = test_arr_connection("Sonarr", candidate)
+            elif path == "/api/test/qbittorrent":
+                result = test_qbittorrent_connection(candidate)
             else:
                 self.send_json(404, {"ok": False, "message": "Not found."})
                 return
@@ -2277,6 +2290,310 @@ def update_blocked_problem():
         )
     else:
         problem_clear("imports:blocked", "No downloads are waiting on Radarr or Sonarr decisions any more.")
+
+
+# ---------------------------------------------------------------------------
+# Download tracking: qBittorrent + Radarr/Sonarr queues + Media Manager
+# ---------------------------------------------------------------------------
+
+QBIT_LOCK = threading.Lock()
+QBIT_SESSION = {"key": None, "sid": ""}
+RECENT_FINISHED_SECONDS = 48 * 60 * 60
+
+
+class SetupMissing(RuntimeError):
+    """The service hasn't been set up (no URL/key)."""
+
+
+def qbit_call(settings, path, data=None, sid=""):
+    base = settings["qbittorrent_url"]
+    headers = {"Referer": base + "/", "Origin": base, "Accept": "application/json"}
+    if sid:
+        headers["Cookie"] = f"SID={sid}"
+    body = urlencode(data).encode() if data is not None else None
+    request = urllib.request.Request(base + path, data=body, headers=headers,
+                                     method="POST" if body is not None else "GET")
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.read(), response.headers
+
+
+def qbit_login(settings):
+    try:
+        body, headers = qbit_call(settings, "/api/v2/auth/login", {
+            "username": settings["qbittorrent_username"],
+            "password": settings["qbittorrent_password"],
+        })
+    except HTTPError as exc:
+        if exc.code == 403:
+            raise RuntimeError("qBittorrent is blocking this address after too many failed sign-ins. Wait, then try again.")
+        raise
+    if body.strip() != b"Ok.":
+        raise RuntimeError("qBittorrent rejected the username or password.")
+    cookie = SimpleCookie()
+    for value in headers.get_all("Set-Cookie") or []:
+        cookie.load(value)
+    morsel = cookie.get("SID")
+    return morsel.value if morsel else ""
+
+
+def qbit_get(settings, path, use_cache=True):
+    """GET a qBittorrent API path, signing in when needed."""
+    if not settings["qbittorrent_url"]:
+        raise SetupMissing("qBittorrent isn't set up yet.")
+    key = (settings["qbittorrent_url"], settings["qbittorrent_username"], settings["qbittorrent_password"])
+    with QBIT_LOCK:
+        sid = QBIT_SESSION["sid"] if use_cache and QBIT_SESSION["key"] == key else ""
+        try:
+            return qbit_call(settings, path, sid=sid)[0]
+        except HTTPError as exc:
+            if exc.code != 403:
+                raise
+        sid = qbit_login(settings)
+        if use_cache:
+            QBIT_SESSION.update(key=key, sid=sid)
+        return qbit_call(settings, path, sid=sid)[0]
+
+
+def service_error_text(exc):
+    if isinstance(exc, SetupMissing):
+        return str(exc)
+    if isinstance(exc, RuntimeError):
+        return str(exc)
+    return import_error_text(exc)
+
+
+def test_qbittorrent_connection(candidate):
+    if not candidate["qbittorrent_url"]:
+        return {"ok": False, "configured": False, "message": "Enter the qBittorrent Web UI address first."}
+    try:
+        version = qbit_get(candidate, "/api/v2/app/version", use_cache=False).decode("utf-8", "replace").strip()
+    except Exception as exc:
+        return {"ok": False, "message": f"qBittorrent: {service_error_text(exc)}"}
+    return {"ok": True, "message": f"Connected to qBittorrent {version}."}
+
+
+def qbit_torrents(settings):
+    items = json.loads(qbit_get(settings, "/api/v2/torrents/info").decode("utf-8", "replace"))
+    return items if isinstance(items, list) else []
+
+
+def arr_queue(app, settings):
+    prefix = app.lower()
+    base, key = settings[f"{prefix}_url"], settings[f"{prefix}_api_key"]
+    if not base or not key:
+        raise SetupMissing(f"{app} isn't set up yet.")
+    extra = ("includeUnknownMovieItems=true&includeMovie=true" if app == "Radarr"
+             else "includeUnknownSeriesItems=true&includeSeries=true&includeEpisode=true")
+    request = urllib.request.Request(
+        f"{base}/api/v3/queue?page=1&pageSize=500&{extra}",
+        headers={"X-Api-Key": key, "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        data = json.loads(response.read().decode("utf-8", "replace"))
+    return data.get("records", []) if isinstance(data, dict) else []
+
+
+QBIT_STATES = {
+    "downloading": ("working", "Downloading"),
+    "forcedDL": ("working", "Downloading"),
+    "metaDL": ("working", "Getting torrent details"),
+    "forcedMetaDL": ("working", "Getting torrent details"),
+    "allocating": ("working", "Preparing files"),
+    "checkingDL": ("working", "Checking files"),
+    "checkingUP": ("working", "Checking files"),
+    "checkingResumeData": ("working", "Checking files"),
+    "moving": ("working", "Moving files"),
+    "queuedDL": ("waiting", "Queued in qBittorrent"),
+    "stalledDL": ("warning", "Stalled: nobody is sending data"),
+    "pausedDL": ("warning", "Paused in qBittorrent"),
+    "stoppedDL": ("warning", "Paused in qBittorrent"),
+    "error": ("error", "qBittorrent reports an error"),
+    "missingFiles": ("error", "qBittorrent can't find the files"),
+}
+
+
+def episode_label(record):
+    episode = record.get("episode") or {}
+    season, number = episode.get("seasonNumber"), episode.get("episodeNumber")
+    if isinstance(season, int) and isinstance(number, int):
+        return f"S{season:02d}E{number:02d}"
+    return ""
+
+
+def media_manager_results():
+    """Latest result per download name from Media Manager's own history."""
+    with DB_LOCK:
+        rows = db.execute(
+            """
+            SELECT j.job, j.result, j.timestamp, i.state, i.last_error, i.note
+            FROM jobs AS j LEFT JOIN imports AS i ON i.signature = j.signature
+            ORDER BY j.timestamp
+            """
+        ).fetchall()
+    results = {}
+    for job, result, timestamp, state, error, note in rows:
+        name = job.split("/", 1)[-1]
+        results[name] = {"job": job, "result": result, "timestamp": timestamp,
+                         "import_state": state, "import_error": error or "", "import_note": note or ""}
+    return results
+
+
+def new_download(key):
+    return {
+        "key": key, "title": "", "release": "", "app": "", "episodes": [], "quality": "",
+        "indexer": "", "size": 0, "progress": 0.0, "speed": 0, "eta": None,
+        "added": 0, "completed": 0, "client": "", "client_state": "", "messages": [],
+        "has_torrent": False,
+    }
+
+
+def build_downloads(settings, include_all=False, now=None):
+    """Join qBittorrent, the Radarr/Sonarr queues and Media Manager's results."""
+    now = time.time() if now is None else now
+    sources = {}
+    items = {}
+
+    for app in ("Radarr", "Sonarr"):
+        try:
+            records = arr_queue(app, settings)
+            sources[app] = {"ok": True}
+        except Exception as exc:
+            sources[app] = {"ok": False, "configured": not isinstance(exc, SetupMissing),
+                            "message": f"{app}: {service_error_text(exc)}"}
+            continue
+        for record in records:
+            download_id = str(record.get("downloadId") or "").lower()
+            item = items.setdefault(download_id or f"{app}:{record.get('id')}",
+                                    new_download(download_id or f"{app}:{record.get('id')}"))
+            item["app"] = app
+            if app == "Radarr":
+                movie = record.get("movie") or {}
+                year = movie.get("year")
+                item["title"] = (f"{movie['title']} ({year})" if movie.get("title") and year
+                                 else movie.get("title") or record.get("title", ""))
+            else:
+                series = record.get("series") or {}
+                item["title"] = series.get("title") or record.get("title", "")
+                label = episode_label(record)
+                if label and label not in item["episodes"]:
+                    item["episodes"].append(label)
+            item["release"] = item["release"] or record.get("title", "")
+            item["quality"] = ((record.get("quality") or {}).get("quality") or {}).get("name", "") or item["quality"]
+            item["indexer"] = record.get("indexer") or item["indexer"]
+            item["client"] = record.get("downloadClient") or item["client"]
+            size, left = record.get("size") or 0, record.get("sizeleft") or 0
+            if size and not item["has_torrent"]:
+                item["size"] = max(item["size"], size)
+                item["progress"] = max(0.0, min(1.0, 1 - left / size))
+            status = str(record.get("trackedDownloadStatus") or "").lower()
+            if status in ("warning", "error"):
+                for message in record.get("statusMessages") or []:
+                    for text in message.get("messages") or [message.get("title")]:
+                        text = f"{app}: {text}"
+                        if text and text not in item["messages"]:
+                            item["messages"].append(text)
+
+    try:
+        torrents = qbit_torrents(settings)
+        sources["qBittorrent"] = {"ok": True}
+    except Exception as exc:
+        torrents = []
+        sources["qBittorrent"] = {"ok": False, "configured": not isinstance(exc, SetupMissing),
+                                  "message": f"qBittorrent: {service_error_text(exc)}"}
+    for torrent in torrents:
+        key = str(torrent.get("hash", "")).lower()
+        item = items.setdefault(key, new_download(key))
+        item["has_torrent"] = True
+        item["release"] = item["release"] or torrent.get("name", "")
+        item["name"] = torrent.get("name", "")
+        item["title"] = item["title"] or torrent.get("name", "")
+        item["size"] = torrent.get("size") or item["size"]
+        item["progress"] = float(torrent.get("progress") or 0)
+        item["speed"] = torrent.get("dlspeed") or 0
+        eta = torrent.get("eta")
+        item["eta"] = eta if isinstance(eta, int) and 0 < eta < 8640000 and item["progress"] < 1 else None
+        item["added"] = torrent.get("added_on") or 0
+        item["completed"] = torrent.get("completion_on") if (torrent.get("completion_on") or 0) > 0 else 0
+        item["client_state"] = torrent.get("state", "")
+        item["client"] = item["client"] or "qBittorrent"
+
+    results = media_manager_results()
+    output = []
+    for item in items.values():
+        names = [n for n in (item.get("name"), item["release"]) if n]
+        mm = next((results[n] for n in names if n in results), None)
+        output.append(describe_download(item, mm, now))
+
+    if not include_all:
+        output = [d for d in output if not d["finished"] or now - d["finished_at"] < RECENT_FINISHED_SECONDS]
+    rank = {"error": 0, "warning": 1, "working": 2, "waiting": 3, "done": 4}
+    output.sort(key=lambda d: (rank.get(d["level"], 5), -(d["finished_at"] or d["added"] or 0)))
+    return {"items": output, "sources": sources}
+
+
+def describe_download(item, mm, now):
+    """Stage tracker and one-line status for a joined download."""
+    progress = item["progress"]
+    downloaded = progress >= 1 or (mm is not None)
+    stages = {"grabbed": "done", "downloading": "done" if downloaded else "current",
+              "checked": "todo", "imported": "todo"}
+    level, status = "working", "Downloading"
+    finished, finished_at = False, 0
+
+    if not downloaded:
+        level, status = QBIT_STATES.get(item["client_state"], ("working", "Downloading"))
+        if not item["has_torrent"] and not item["client_state"]:
+            level, status = "working", f"Downloading in {item['client'] or 'the download client'}"
+        if level in ("warning", "error"):
+            stages["downloading"] = level
+    elif mm is None and not item["app"]:
+        # Finished torrent Radarr/Sonarr didn't send (or that's just seeding).
+        stages["checked"] = stages["imported"] = "skip"
+        level, status = "done", "Downloaded (not sent by Radarr or Sonarr)"
+        finished, finished_at = True, item["completed"] or item["added"] or now
+    elif mm is None:
+        stages["checked"] = "current"
+        level, status = "waiting", "Downloaded, waiting to be checked"
+    elif mm["result"] == "REJECTED":
+        stages["checked"] = "error"
+        level, status = "error", "Rejected by Media Manager (see Activity for the reason)"
+        finished = True
+    else:
+        stages["checked"] = "done"
+        state = mm["import_state"] or ("IMPORTED" if mm["result"] == "IMPORTED" else "PENDING")
+        target = "Radarr" if mm["job"].startswith("Movies/") else "Sonarr"
+        if state == "IMPORTED":
+            stages["imported"] = "done"
+            level, status = "done", "Imported into your library"
+            finished = True
+        elif state == "BLOCKED":
+            stages["imported"] = "error"
+            level, status = "error", mm["import_note"] or f"{target} won't import it"
+        elif state == "RETRY":
+            stages["imported"] = "warning"
+            level, status = "warning", mm["import_error"] or f"Can't reach {target}"
+        else:
+            stages["imported"] = "current"
+            level, status = "waiting", mm["import_note"] or f"Approved, waiting for {target} to import"
+
+    if item["messages"] and level not in ("error", "done"):
+        level = "warning"
+    if finished and mm is not None:
+        try:
+            finished_at = datetime.fromisoformat(mm["timestamp"]).timestamp()
+        except (TypeError, ValueError):
+            finished_at = item["completed"] or now
+        finished_at = max(finished_at, item["completed"] or 0)
+
+    return {
+        "key": item["key"], "title": item["title"] or item["release"], "release": item["release"],
+        "app": item["app"], "episodes": item["episodes"][:12], "episode_count": len(item["episodes"]),
+        "quality": item["quality"], "indexer": item["indexer"], "client": item["client"],
+        "size": item["size"], "progress": round(progress, 4), "speed": item["speed"], "eta": item["eta"],
+        "added": item["added"], "stages": stages, "level": level, "status": status,
+        "messages": item["messages"][:4], "finished": finished, "finished_at": finished_at,
+    }
+
 
 
 def process_pending_imports():

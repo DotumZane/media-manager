@@ -358,3 +358,49 @@ button { cursor: pointer; }
   #save-button { padding: 0 9px; font-size: 10px; }
   .main-content { padding-right: 12px; padding-left: 12px; }
 }
+
+/* qBittorrent */
+.qbit-icon { background: #2f6db0; }
+.card-icon.qbit-icon { border-color: #d8e4f2; background: #eef4fb; color: #2f6db0; font-family: Manrope, sans-serif; font-size: 12px; }
+
+/* Downloads page */
+.downloads-all { display: flex; align-items: center; gap: 7px; margin-left: auto; color: #5f6d65; font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.downloads-all input { accent-color: var(--green); }
+.downloads-sources { margin: 0 0 16px; padding: 10px 12px; border: 1px solid #ead9c4; border-radius: 7px; background: #fff9f2; }
+.downloads-source-error, .downloads-source-note { margin: 0; font-size: 12px; line-height: 1.6; }
+.downloads-source-error { color: #9a4a42; }
+.downloads-source-note { color: #6b5a44; }
+.downloads-list { display: flex; flex-direction: column; gap: 12px; }
+.download-card { padding: 15px 16px 14px; border: 1px solid #e4eae4; border-left: 3px solid #cfd8d1; border-radius: 8px; background: #fbfcfb; }
+.download-card.level-working { border-left-color: #6c9fd0; }
+.download-card.level-waiting { border-left-color: #d3a05e; }
+.download-card.level-warning { border-left-color: #d3a05e; background: #fffbf5; }
+.download-card.level-error { border-left-color: #d06d62; background: #fff8f7; }
+.download-card.level-done { border-left-color: #6cb888; }
+.download-head { display: flex; justify-content: space-between; gap: 12px; }
+.download-titles { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.download-title { color: #29342e; font-size: 14px; overflow-wrap: anywhere; }
+.download-episodes { margin-left: 4px; padding: 2px 7px; border-radius: 99px; background: #edf2ee; color: #4f5d55; font-family: "DM Mono", monospace; font-size: 10px; font-weight: 500; }
+.download-release, .download-meta { color: #68766e; font-size: 11px; overflow-wrap: anywhere; }
+.download-release { font-family: "DM Mono", monospace; font-size: 10px; }
+.download-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 13px 0 0; padding: 0; list-style: none; }
+.stage { position: relative; padding-top: 12px; color: #8a968f; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.stage::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 4px; border-radius: 99px; background: #e3e9e4; }
+.stage-done { color: #3c805d; }
+.stage-done::before { background: #6cb888; }
+.stage-current { color: #2f6db0; }
+.stage-current::before { background: linear-gradient(90deg, #6c9fd0 50%, #e3e9e4 50%); }
+.stage-warning { color: #a36b31; }
+.stage-warning::before { background: #d3a05e; }
+.stage-error { color: #b5564d; }
+.stage-error::before { background: #d06d62; }
+.stage-skip { color: #b6c0b9; }
+.stage-skip::before { background: repeating-linear-gradient(90deg, #e3e9e4 0 6px, transparent 6px 10px); }
+.download-bar { height: 6px; margin-top: 12px; overflow: hidden; border-radius: 99px; background: #e3e9e4; }
+.download-bar span { display: block; height: 100%; border-radius: 99px; background: #6c9fd0; transition: width .4s ease; }
+.download-numbers { display: block; margin-top: 5px; color: #4f5d55; font-family: "DM Mono", monospace; font-size: 10px; }
+.download-status { margin: 10px 0 0; color: #3d4b43; font-size: 12px; line-height: 1.5; }
+.download-card.level-error .download-status { color: #9a4a42; }
+.download-card.level-warning .download-status { color: #8a5a22; }
+.download-message { display: block; margin-top: 3px; color: #8a5a22; font-size: 11px; line-height: 1.45; }
+@media (max-width: 760px) { .download-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); } .downloads-all { margin-left: 0; } }

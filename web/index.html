@@ -36,7 +36,14 @@
             <span class="nav-icon integration-icon sonarr-icon">S</span><span class="nav-label">Sonarr</span>
             <span class="nav-status" id="sonarr-nav-status" aria-label="Sonarr not checked yet"></span>
           </button>
+          <button class="nav-item" type="button" data-page-target="qbittorrent" aria-current="false">
+            <span class="nav-icon integration-icon qbit-icon">Q</span><span class="nav-label">qBittorrent</span>
+            <span class="nav-status" id="qbittorrent-nav-status" aria-label="qBittorrent not checked yet"></span>
+          </button>
           <div class="nav-caption nav-caption-sub">MONITORING</div>
+          <button class="nav-item" type="button" data-page-target="downloads" aria-current="false">
+            <span class="nav-icon" aria-hidden="true">⇣</span><span class="nav-label">Downloads</span>
+          </button>
           <button class="nav-item" type="button" data-page-target="vpn-guard" aria-current="false">
             <span class="nav-icon vpn-icon" aria-hidden="true">⛨</span><span class="nav-label">VPN Guard</span>
             <span class="nav-status" id="vpn-nav-status" aria-label="VPN Guard is off"></span>
@@ -330,6 +337,40 @@
                 <div class="vpn-security-note"><strong>After a stop</strong><span>With auto-restart on, VPN Guard starts the stopped apps itself once the VPN is stable. Otherwise, start them yourself and click Re-arm after a stop so checks continue. Re-arming never starts apps.</span></div>
               </div>
             </section>
+            <section class="settings-page" data-settings-page="qbittorrent" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon qbit-icon" aria-hidden="true">Q</div>
+                  <div><h2>qBittorrent</h2><p>Lets the Downloads page show live progress, speed and stalled torrents. Optional.</p></div>
+                  <span class="saved-pill" id="qbittorrent-key-state">No password saved</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field wide">
+                    <span>qBittorrent Web UI address</span>
+                    <input name="qbittorrent_url" type="url" placeholder="http://10.99.1.201:8080" />
+                    <small>The address you open qBittorrent's Web UI at, reachable from the Media Manager container.</small>
+                  </label>
+                  <label class="field">
+                    <span>Username</span>
+                    <input name="qbittorrent_username" type="text" autocomplete="off" placeholder="admin" />
+                    <small>Leave blank if qBittorrent doesn't ask for a sign-in from this network.</small>
+                  </label>
+                  <label class="field">
+                    <span>Password</span>
+                    <input name="qbittorrent_password" type="password" autocomplete="new-password" placeholder="qBittorrent Web UI password" />
+                    <small>Saved passwords are private. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <label class="clear-key" id="qbittorrent-clear-wrap" hidden><input name="clear_qbittorrent_password" type="checkbox" /> Remove the saved qBittorrent password</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="qbittorrent">Test qBittorrent</button>
+                    <span class="test-result" id="result-qbittorrent" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <section class="settings-page" data-settings-page="notifications" hidden>
               <div class="settings-card">
                 <div class="card-heading">
@@ -366,6 +407,23 @@
               </div>
             </section>
           </form>
+
+          <section class="settings-page" data-settings-page="downloads" hidden>
+            <div class="activity-card">
+              <div class="activity-heading">
+                <div class="card-icon activity-icon" aria-hidden="true">⇣</div>
+                <div><h2>Downloads</h2><p>Every download from grab to library, with live progress. Updates every few seconds.</p></div>
+                <label class="downloads-all"><input type="checkbox" id="downloads-all" /> Show older finished</label>
+              </div>
+              <div class="downloads-sources" id="downloads-sources" hidden></div>
+              <div class="downloads-list" id="downloads-list" aria-live="polite"></div>
+              <div class="activity-empty" id="downloads-empty" hidden>
+                <span class="empty-mark" aria-hidden="true">⇣</span>
+                <strong>Nothing downloading</strong>
+                <span>New downloads from Radarr and Sonarr appear here as soon as they're grabbed.</span>
+              </div>
+            </div>
+          </section>
 
           <section class="settings-page" data-settings-page="activity" hidden>
             <div class="activity-card">

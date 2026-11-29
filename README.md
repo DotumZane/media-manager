@@ -9,6 +9,7 @@ It runs as a single Docker container on Unraid and is set up from its own web pa
 - [Install](#install)
 - [First-time setup](#first-time-setup)
 - [VPN Guard (optional)](#vpn-guard-optional)
+- [Following downloads](#following-downloads)
 - [Notifications and health](#notifications-and-health)
 - [Using it day to day](#using-it-day-to-day)
 - [Troubleshooting](#troubleshooting)
@@ -219,6 +220,22 @@ Turn on **Enable VPN Guard**, click **Save changes**, then click **Check now**. 
 
 To find your home IP, VPN Guard runs a helper container for about a second every 5 minutes, named `media-manager-ipcheck-…`. You may spot it briefly in the Docker tab. It removes itself.
 
+## Following downloads
+
+The **Downloads** page follows each download from the moment Radarr or Sonarr grabs it until it's in your library:
+
+**Grabbed → Downloading → Checked → Imported**
+
+Each download shows the movie or show, which episodes, quality, size and indexer, live progress, speed and time left. A one-line status tells you what's happening or what's wrong, for example a stalled torrent, a warning from Radarr/Sonarr, a rejection, or a reason Sonarr won't import it. Problems are listed first. Finished downloads stay for two days; tick **Show older finished** to see everything.
+
+It uses the Radarr and Sonarr connections you already have. For live progress and stalled-torrent warnings, connect qBittorrent:
+
+1. Open **qBittorrent** in the sidebar.
+2. Enter the Web UI address, for example `http://10.99.1.201:8080`, plus its username and password.
+3. Click **Test qBittorrent**, then **Save changes**.
+
+The password is stored like the API keys: privately, and never sent back to the browser. Without qBittorrent, the page still works using Radarr's and Sonarr's own progress.
+
 ## Notifications and health
 
 ### Unraid notifications
@@ -244,7 +261,7 @@ To send a notification, Media Manager briefly starts a helper container from its
 
 - **Sidebar dots** (checked every minute and after saving):
   - **Folders:** green when the downloads folder is readable, the quarantine folder writable, and both `Movies` and `TV` exist; yellow if `Movies` or `TV` is missing; red if the folders can't be read or written.
-  - **Scanner, Radarr, Sonarr:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
+  - **Scanner, Radarr, Sonarr, qBittorrent:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
   - **VPN Guard:** green when protected, yellow while waiting or checking, red when a check failed or apps were stopped.
 - **Top of the Media Manager page:** shows "Everything is working" (green), or the current problem and how long it has lasted (orange). It turns red if VPN Guard has stopped apps.
 - **Docker health check:** Docker marks Media Manager **unhealthy** when a problem has lasted past the notification delay, or when VPN Guard has stopped apps. Recent Unraid versions show this on the Docker page.

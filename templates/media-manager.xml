@@ -22,6 +22,10 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.6.0 (2026-11-29)
+- New Downloads page: follow every download from grab to library (Grabbed → Downloading → Checked → Imported), with live progress, speed, time left, stalled torrents, Radarr/Sonarr warnings and import problems in one place.
+- Optional qBittorrent connection for live progress (Web UI address, username, password; the password is stored privately).
+
 ### 1.5.0 (2026-11-29)
 - Media Manager asks Radarr/Sonarr why staged files weren't imported. Downloads they refuse (for example "Not an upgrade" or "Unknown Series") show Needs attention with the reason; requests stop and are re-checked hourly. Imports that were accepted but not finished retry less often (up to hourly).
 - Each download is recorded once: an approved download is no longer imported again when its files change, and downloads whose names clean up the same no longer share a Pending folder. Existing duplicates are merged.
