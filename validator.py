@@ -3216,6 +3216,10 @@ def build_downloads(settings, include_all=False, now=None, with_requests=False):
     pulsarr_items = request_service_items(settings, now, sources)
     attach_requesters(output, matches, pulsarr_items)
 
+    # Downloading now, or finished in the last two weeks: not waiting for a release.
+    handled = [matches.get(d["key"]) for d in output
+               if not d["finished"] or (d["level"] != "error" and now - (d["finished_at"] or 0) < RECENT_REQUEST_SECONDS)]
+
     if not include_all:
         output = [d for d in output if not d["finished"] or now - d["finished_at"] < RECENT_FINISHED_SECONDS]
     rank = {"error": 0, "warning": 1, "working": 2, "waiting": 3, "done": 4}
@@ -3224,7 +3228,7 @@ def build_downloads(settings, include_all=False, now=None, with_requests=False):
         sources[plex_on] = {"ok": True}
     result = {"items": output, "sources": sources, "media_server": plex_on}
     if with_requests:
-        result["requests"], extra = build_requests(settings, items, pulsarr_items, now)
+        result["requests"], extra = build_requests(settings, handled, pulsarr_items, now)
         sources.update(extra)
     return result
 
@@ -3959,15 +3963,16 @@ def new_request(key, title, app, since):
             "headline": "Searching", "search_ids": [], "actions": []}
 
 
-def build_requests(settings, live_items, pulsarr_items, now):
-    """Things that were asked for but aren't downloading yet."""
+def build_requests(settings, handled, pulsarr_items, now):
+    """Things that were asked for but aren't downloading yet. `handled` holds
+    the matches of downloads that are running or finished recently."""
     sources = {}
     busy_titles, busy_episodes = set(), set()
-    for item in live_items.values():
-        key = match_title_key(item.get("match"))
+    for match in handled:
+        key = match_title_key(match)
         if key:
             busy_titles.add(key)
-        for pair in (item.get("match") or {}).get("episodes", []):
+        for pair in (match or {}).get("episodes", []):
             busy_episodes.add((key, tuple(pair)))
 
     entries = {}

@@ -229,6 +229,23 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(item["timeline"]["requested"], NOW - 7200)
         self.assertEqual(self.dashboard()["requests"], [], "already downloading, so not a request")
 
+    def test_finished_downloads_are_not_waiting_again(self):
+        """Once a download finishes it leaves the queue, but Pulsarr and the
+        cached wanted list can still say it's missing for a while."""
+        self.sonarr.routes["/api/v3/queue"] = {"records": [sonarr_record()]}
+        self.qbit.torrents = [torrent(progress=1, state="stalledUP", completion_on=NOW - 600)]
+        self.mm.track_downloads(dict(self.mm.CONFIG), now=NOW)
+        self.sonarr.routes["/api/v3/queue"] = {"records": []}
+        self.qbit.torrents = []
+        self.sonarr.routes["/api/v3/calendar"] = [
+            {"seasonNumber": 38, "episodeNumber": 9, "airDateUtc": iso(NOW - 7200), "hasFile": False,
+             "monitored": True, "series": {"title": "The Simpsons"}}]
+        self.pulsarr.routes["/v1/stats/recent-requests"] = {"items": [
+            pulsarr_item("The Simpsons", kind="show", user="Sam", requested=NOW - 7200)]}
+        data = self.dashboard(NOW + 60)
+        self.assertEqual(data["requests"], [])
+        self.assertEqual(data["items"][0]["requested_by"], "Sam")
+
     def test_pulsarr_problem_shows_as_a_source(self):
         configure(self.mm, **dict(self.mm.CONFIG, pulsarr_api_key="wrong"))
         sources = self.dashboard()["sources"]
