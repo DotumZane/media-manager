@@ -20,7 +20,7 @@ def serve(test, handler):
 
 
 class FakeQbit:
-    def __init__(self, test, password="secret"):
+    def __init__(self, test, password="secret", cookie_name="SID", login_status=200, accept_session=True):
         self.torrents = []
         self.logins = 0
         outer = self
@@ -32,7 +32,7 @@ class FakeQbit:
             def send(self, status, body=b"", cookie=None):
                 self.send_response(status)
                 if cookie:
-                    self.send_header("Set-Cookie", f"SID={cookie}; HttpOnly; path=/")
+                    self.send_header("Set-Cookie", f"{cookie_name}={cookie}; HttpOnly; path=/")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -40,13 +40,15 @@ class FakeQbit:
             def do_POST(self):
                 form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
                 outer.logins += 1
+                if login_status != 200:
+                    return self.send(login_status, b"Unauthorized")
                 if form.get("password", [""])[0] == password:
                     self.send(200, b"Ok.", cookie="sid123")
                 else:
                     self.send(200, b"Fails.")
 
             def do_GET(self):
-                if "SID=sid123" not in (self.headers.get("Cookie") or ""):
+                if not accept_session or f"{cookie_name}=sid123" not in (self.headers.get("Cookie") or ""):
                     return self.send(403, b"Forbidden")
                 path = urlsplit(self.path).path
                 if path == "/api/v2/app/version":
@@ -116,6 +118,21 @@ class QbitConnectionTests(unittest.TestCase):
     def test_not_set_up(self):
         result = self.mm.test_qbittorrent_connection(self.settings(url=""))
         self.assertIs(result["configured"], False)
+
+    def test_newer_cookie_name_works(self):
+        self.qbit = FakeQbit(self, cookie_name="QBT_SID_8080")
+        self.assertTrue(self.mm.test_qbittorrent_connection(self.settings())["ok"])
+
+    def test_refused_session_is_explained(self):
+        self.qbit = FakeQbit(self, accept_session=False)
+        message = self.mm.test_qbittorrent_connection(self.settings())["message"]
+        self.assertIn("accepted the password but then refused the session", message)
+        self.assertNotIn("API key", message)
+
+    def test_host_header_rejection_is_explained(self):
+        self.qbit = FakeQbit(self, login_status=401)
+        message = self.mm.test_qbittorrent_connection(self.settings())["message"]
+        self.assertIn("Host header validation", message)
 
     def test_session_is_reused(self):
         for _ in range(3):

@@ -2318,7 +2318,7 @@ def update_blocked_problem():
 # ---------------------------------------------------------------------------
 
 QBIT_LOCK = threading.Lock()
-QBIT_SESSION = {"key": None, "sid": ""}
+QBIT_SESSION = {"key": None, "cookie": ""}
 RECENT_FINISHED_SECONDS = 48 * 60 * 60
 
 
@@ -2326,11 +2326,11 @@ class SetupMissing(RuntimeError):
     """The service hasn't been set up (no URL/key)."""
 
 
-def qbit_call(settings, path, data=None, sid=""):
+def qbit_call(settings, path, data=None, cookie=""):
     base = settings["qbittorrent_url"]
     headers = {"Referer": base + "/", "Origin": base, "Accept": "application/json"}
-    if sid:
-        headers["Cookie"] = f"SID={sid}"
+    if cookie:
+        headers["Cookie"] = cookie
     body = urlencode(data).encode() if data is not None else None
     request = urllib.request.Request(base + path, data=body, headers=headers,
                                      method="POST" if body is not None else "GET")
@@ -2339,6 +2339,11 @@ def qbit_call(settings, path, data=None, sid=""):
 
 
 def qbit_login(settings):
+    """Sign in and return the session cookie(s) to send back.
+
+    qBittorrent names its session cookie SID, or QBT_SID_<port> in newer
+    versions, so every cookie it sets is kept rather than one fixed name.
+    """
     try:
         body, headers = qbit_call(settings, "/api/v2/auth/login", {
             "username": settings["qbittorrent_username"],
@@ -2346,15 +2351,23 @@ def qbit_login(settings):
         })
     except HTTPError as exc:
         if exc.code == 403:
-            raise RuntimeError("qBittorrent is blocking this address after too many failed sign-ins. Wait, then try again.")
+            raise RuntimeError("qBittorrent is blocking this address after too many failed sign-ins. "
+                               "Wait, or restart qBittorrent, then try again.")
+        if exc.code == 401:
+            raise RuntimeError("qBittorrent refused the request before checking the password. "
+                               "In qBittorrent go to Settings → Web UI and turn off Host header validation, "
+                               "or add this address to Server domains.")
         raise
-    if body.strip() != b"Ok.":
-        raise RuntimeError("qBittorrent rejected the username or password.")
     cookie = SimpleCookie()
     for value in headers.get_all("Set-Cookie") or []:
-        cookie.load(value)
-    morsel = cookie.get("SID")
-    return morsel.value if morsel else ""
+        try:
+            cookie.load(value)
+        except Exception:
+            pass
+    text = body.strip()
+    if text == b"Fails." or (text != b"Ok." and not cookie):
+        raise RuntimeError("qBittorrent rejected the username or password.")
+    return "; ".join(f"{name}={morsel.value}" for name, morsel in cookie.items())
 
 
 def qbit_get(settings, path, use_cache=True):
@@ -2363,16 +2376,24 @@ def qbit_get(settings, path, use_cache=True):
         raise SetupMissing("qBittorrent isn't set up yet.")
     key = (settings["qbittorrent_url"], settings["qbittorrent_username"], settings["qbittorrent_password"])
     with QBIT_LOCK:
-        sid = QBIT_SESSION["sid"] if use_cache and QBIT_SESSION["key"] == key else ""
+        cookie = QBIT_SESSION["cookie"] if use_cache and QBIT_SESSION["key"] == key else ""
         try:
-            return qbit_call(settings, path, sid=sid)[0]
+            return qbit_call(settings, path, cookie=cookie)[0]
         except HTTPError as exc:
-            if exc.code != 403:
+            if exc.code not in (401, 403):
                 raise
-        sid = qbit_login(settings)
+        cookie = qbit_login(settings)
+        try:
+            result = qbit_call(settings, path, cookie=cookie)[0]
+        except HTTPError as exc:
+            if exc.code not in (401, 403):
+                raise
+            raise RuntimeError("qBittorrent accepted the password but then refused the session. "
+                               "In qBittorrent go to Settings → Web UI and turn off "
+                               "\"Enable Cross-Site Request Forgery protection\" and Host header validation, then test again.")
         if use_cache:
-            QBIT_SESSION.update(key=key, sid=sid)
-        return qbit_call(settings, path, sid=sid)[0]
+            QBIT_SESSION.update(key=key, cookie=cookie)
+        return result
 
 
 def service_error_text(exc):
