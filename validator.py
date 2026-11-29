@@ -384,7 +384,11 @@ class UnixSocketHTTPConnection(http.client.HTTPConnection):
     def connect(self):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(self.timeout)
-        sock.connect(self.socket_path)
+        try:
+            sock.connect(self.socket_path)
+        except OSError:
+            sock.close()
+            raise
         self.sock = sock
 
 
@@ -2496,31 +2500,36 @@ def run_setup_server():
     server.serve_forever()
 
 
-log("MediaValidator starting")
-log("ClamAV endpoint: configured" if CLAMAV_HOST else "ClamAV endpoint: not configured")
-log(f"Radarr: {'configured' if RADARR_URL else 'not configured'}")
-log(f"Sonarr: {'configured' if SONARR_URL else 'not configured'}")
+def main():
+    log("MediaValidator starting")
+    log("ClamAV endpoint: configured" if CLAMAV_HOST else "ClamAV endpoint: not configured")
+    log(f"Radarr: {'configured' if RADARR_URL else 'not configured'}")
+    log(f"Sonarr: {'configured' if SONARR_URL else 'not configured'}")
 
-web_thread = threading.Thread(
-    target=run_setup_server,
-    name="setup-ui",
-    daemon=True,
-)
-web_thread.start()
+    web_thread = threading.Thread(
+        target=run_setup_server,
+        name="setup-ui",
+        daemon=True,
+    )
+    web_thread.start()
 
-vpn_thread = threading.Thread(
-    target=vpn_guard_worker,
-    name="vpn-guard",
-    daemon=True,
-)
-vpn_thread.start()
+    vpn_thread = threading.Thread(
+        target=vpn_guard_worker,
+        name="vpn-guard",
+        daemon=True,
+    )
+    vpn_thread.start()
 
-while True:
-    try:
-        scan_category("Movies")
-        scan_category("TV")
-        process_pending_imports()
-        check_problems()
-    except Exception as exc:
-        log(f"Scan-cycle error: {exc}")
-    time.sleep(SCAN_INTERVAL)
+    while True:
+        try:
+            scan_category("Movies")
+            scan_category("TV")
+            process_pending_imports()
+            check_problems()
+        except Exception as exc:
+            log(f"Scan-cycle error: {exc}")
+        time.sleep(SCAN_INTERVAL)
+
+
+if __name__ == "__main__":
+    main()

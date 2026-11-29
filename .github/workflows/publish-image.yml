@@ -1,9 +1,10 @@
-name: Build and publish container image
+name: Test, build and publish container image
 
 on:
   push:
     branches: [main]
     tags: ["v*.*.*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -11,7 +12,43 @@ permissions:
   packages: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Run the test suite
+        run: |
+          python3 --version
+          python3 -m unittest discover -s tests -v
+
+      - name: Build the image
+        run: docker build -t media-manager:test .
+
+      - name: Start the image and check it runs as intended
+        run: |
+          docker run -d --name mm -e WEB_PASSWORD=ci-test-password -p 18473:8080 media-manager:test
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18473/api/healthz; then break; fi
+            sleep 1
+          done
+          echo
+          curl -fsS http://127.0.0.1:18473/api/healthz | grep -q '"ok": true'
+          curl -fsS -o /dev/null http://127.0.0.1:18473/
+          curl -fsS -o /dev/null http://127.0.0.1:18473/icon.svg
+          docker logs mm 2>&1 | grep -q '\[startup\] Running as 99:100'
+          uid=$(docker exec mm awk '/^Uid:/{print $2}' /proc/1/status)
+          echo "app runs as uid $uid"
+          test "$uid" = "99"
+
+      - name: Show container log on failure
+        if: failure()
+        run: docker logs mm 2>&1 | tail -50 || true
+
   publish:
+    needs: test
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Check out source

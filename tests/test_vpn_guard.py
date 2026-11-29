@@ -1,0 +1,239 @@
+"""VPN Guard: stopping apps, auto-restart, home IP lookup, self-check."""
+import json
+import unittest
+from unittest import mock
+
+from helpers import HOME_IP, VPN_IP, FakeClock, configure, load_validator, run_threads_inline
+
+
+class FakeDocker:
+    """Containers plus the start/stop calls VPN Guard makes."""
+
+    def __init__(self, mm, names=("gluetun", "qbittorrent", "sonarr")):
+        self.running = {name: True for name in names}
+        self.stopped, self.started = [], []
+        self.vpn_up = True
+        mm.docker_container_records = self.records
+        mm.stop_container = self.stop
+        mm.start_container = self.start
+        mm.home_ip = lambda: HOME_IP
+        mm.container_public_ip = self.container_ip
+        mm.self_public_ip = lambda: VPN_IP if self.vpn_up else HOME_IP
+
+    def records(self):
+        return [{"id": "id-" + n, "name": n, "running": r, "state": "", "status": ""}
+                for n, r in self.running.items()]
+
+    def stop(self, container_id, grace_seconds=10):
+        self.running[container_id[3:]] = False
+        self.stopped.append(container_id[3:])
+
+    def start(self, container_id):
+        self.running[container_id[3:]] = True
+        self.started.append(container_id[3:])
+
+    def container_ip(self, container_id):
+        if not self.vpn_up:
+            raise RuntimeError("curl failed")
+        return VPN_IP
+
+
+BASE = dict(vpn_enabled=True, vpn_check_container="gluetun",
+            vpn_shutdown_containers=["qbittorrent", "sonarr"], vpn_failure_threshold=3,
+            vpn_auto_restart=True, vpn_restart_after_minutes=10)
+
+
+class StopAndRestartTests(unittest.TestCase):
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        run_threads_inline(self.mm)
+        self.docker = FakeDocker(self.mm)
+        configure(self.mm, **BASE)
+
+    def status(self):
+        return self.mm.read_vpn_status()
+
+    def trip(self):
+        self.docker.vpn_up = False
+        for _ in range(3):
+            self.mm.run_vpn_check(trigger=True)
+
+    def test_vpn_up_is_protected(self):
+        self.mm.run_vpn_check(trigger=True)
+        self.assertEqual(self.status()["state"], "protected")
+        self.assertEqual(self.docker.stopped, [])
+
+    def test_stops_only_after_threshold(self):
+        self.docker.vpn_up = False
+        for _ in range(2):
+            self.mm.run_vpn_check(trigger=True)
+        self.assertEqual(self.docker.stopped, [])
+        self.mm.run_vpn_check(trigger=True)
+        self.assertTrue(self.status()["tripped"])
+        self.assertEqual(sorted(self.docker.stopped), ["qbittorrent", "sonarr"])
+
+    def test_waits_while_vpn_still_down(self):
+        self.trip()
+        self.mm.run_vpn_recovery_check()
+        self.assertTrue(self.status()["tripped"])
+        self.assertEqual(self.docker.started, [])
+
+    def test_restarts_after_stable_window_and_resets_on_failure(self):
+        self.trip()
+        self.docker.vpn_up = True
+        self.mm.run_vpn_recovery_check()
+        self.assertTrue(self.status()["restart_at"])
+        self.clock.now += 6 * 60
+        self.docker.vpn_up = False
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(self.status()["recovery_started"], 0, "a failed check resets the countdown")
+        self.docker.vpn_up = True
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 9 * 60 + 59
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(self.docker.started, [])
+        self.clock.now += 1
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(sorted(self.docker.started), ["qbittorrent", "sonarr"])
+        self.assertFalse(self.status()["tripped"])
+        self.assertEqual(self.status()["state"], "protected")
+
+    def test_auto_restart_off_keeps_apps_stopped(self):
+        configure(self.mm, **dict(BASE, vpn_auto_restart=False))
+        self.trip()
+        self.docker.vpn_up = True
+        for _ in range(5):
+            self.clock.now += 600
+            self.mm.run_vpn_recovery_check()
+        self.assertTrue(self.status()["tripped"])
+        self.assertEqual(self.docker.started, [])
+
+    def test_only_restarts_what_it_stopped(self):
+        self.docker.running["sonarr"] = False  # stopped by the user beforehand
+        self.trip()
+        self.docker.vpn_up = True
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(self.docker.started, ["qbittorrent"])
+        self.assertFalse(self.docker.running["sonarr"])
+
+    def test_auto_restart_needs_check_container_running(self):
+        with self.assertRaises(ValueError) as caught:
+            self.mm.normalize_settings(dict(BASE, vpn_shutdown_containers=["gluetun", "qbittorrent"]))
+        self.assertIn("keep running", str(caught.exception))
+        self.mm.normalize_settings(dict(BASE, vpn_auto_restart=False, vpn_shutdown_containers=["gluetun"]))
+
+
+class SelfCheckTests(unittest.TestCase):
+    """Checking Media Manager's own connection (shared VPN-routed network)."""
+
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        run_threads_inline(self.mm)
+        self.docker = FakeDocker(self.mm, names=("qbittorrent", "prowlarr", "radarr", "sonarr"))
+        self.mm.container_public_ip = lambda cid: self.fail("must not exec into a container")
+        self.apps = ["qbittorrent", "prowlarr", "radarr", "sonarr"]
+        configure(self.mm, vpn_enabled=True, vpn_check_container=self.mm.SELF_CHECK,
+                  vpn_shutdown_containers=self.apps, vpn_failure_threshold=3,
+                  vpn_auto_restart=True, vpn_restart_after_minutes=10)
+
+    def test_protected_trip_and_restart(self):
+        self.mm.run_vpn_check(trigger=True)
+        status = self.mm.read_vpn_status()
+        self.assertEqual(status["state"], "protected")
+        self.assertIn("Media Manager", status["last_message"])
+        self.docker.vpn_up = False
+        for _ in range(3):
+            self.mm.run_vpn_check(trigger=True)
+        self.assertEqual(sorted(self.docker.stopped), sorted(self.apps))
+        self.docker.vpn_up = True
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(sorted(self.docker.started), sorted(self.apps))
+
+
+class HomeIPTests(unittest.TestCase):
+    """The home IP is looked up from the host network by a helper container."""
+
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        self.created, self.deleted = [], []
+        self.helper_ok = True
+        patcher = mock.patch.object(self.mm.socket, "gethostname", return_value="selfid")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.mm.docker_request = self.docker
+
+    def docker(self, method, path, payload=None, timeout=5, ok_statuses=()):
+        if path == "/containers/selfid/json":
+            return json.dumps({"Config": {"Image": "ghcr.io/dotumzane/media-manager:v9"}}).encode()
+        if path.startswith("/containers/create"):
+            self.created.append(payload)
+            return json.dumps({"Id": "h1"}).encode()
+        if path == "/containers/h1/wait":
+            return json.dumps({"StatusCode": 0 if self.helper_ok else 1}).encode()
+        if path.startswith("/containers/h1/logs"):
+            text = (HOME_IP + "\n").encode() if self.helper_ok else b""
+            return bytes([1, 0, 0, 0]) + len(text).to_bytes(4, "big") + text
+        if method == "DELETE":
+            self.deleted.append(path)
+        return b""
+
+    def test_helper_runs_on_host_network_and_is_removed(self):
+        self.assertEqual(self.mm.home_ip(), HOME_IP)
+        helper = self.created[0]
+        self.assertEqual(helper["HostConfig"]["NetworkMode"], "host")
+        self.assertEqual(helper["Image"], "ghcr.io/dotumzane/media-manager:v9")
+        self.assertEqual(self.deleted, ["/containers/h1?force=1"])
+
+    def test_cached_for_five_minutes(self):
+        for _ in range(5):
+            self.mm.home_ip()
+            self.clock.now += 30
+        self.assertEqual(len(self.created), 1)
+        self.clock.now += 300
+        self.mm.home_ip()
+        self.assertEqual(len(self.created), 2)
+
+    def test_failed_refresh_uses_recent_value(self):
+        self.mm.home_ip()
+        self.helper_ok = False
+        self.clock.now += 301
+        self.assertEqual(self.mm.home_ip(), HOME_IP)
+
+    def test_no_value_and_failure_raises(self):
+        self.helper_ok = False
+        with self.assertRaises(Exception):
+            self.mm.home_ip()
+
+    def test_helpers_hidden_from_container_list(self):
+        self.mm.docker_request = lambda *a, **k: json.dumps([
+            {"Id": "1", "Names": ["/qbittorrent"], "Image": "q", "Labels": {}, "State": "running", "Status": ""},
+            {"Id": "2", "Names": ["/media-manager-ipcheck-ab"], "Image": "x",
+             "Labels": {"net.mediamanager.helper": "ipcheck"}, "State": "running", "Status": ""},
+            {"Id": "3", "Names": ["/media-manager-notify-cd"], "Image": "x",
+             "Labels": {"net.mediamanager.helper": "notify"}, "State": "running", "Status": ""},
+        ]).encode()
+        self.assertEqual([c["name"] for c in self.mm.docker_container_records()], ["qbittorrent"])
+
+    def test_leak_to_home_ip_trips(self):
+        mm = self.mm
+        run_threads_inline(mm)
+        docker = FakeDocker(mm, names=("qbittorrent",))
+        mm.container_public_ip = lambda cid: HOME_IP
+        configure(mm, vpn_enabled=True, vpn_check_container="qbittorrent",
+                  vpn_shutdown_containers=["qbittorrent"], vpn_failure_threshold=3)
+        for _ in range(3):
+            mm.run_vpn_check(trigger=True)
+        self.assertTrue(mm.read_vpn_status()["tripped"])
+        self.assertIn("home internet IP", mm.read_vpn_status()["last_message"])
+        self.assertEqual(docker.stopped, ["qbittorrent"])
+
+
+if __name__ == "__main__":
+    unittest.main()

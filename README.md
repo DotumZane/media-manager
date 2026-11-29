@@ -313,6 +313,16 @@ If you ran the older MediaValidator container, keep its history so old downloads
 - The Docker socket is only needed for VPN Guard. Without it, Media Manager cannot touch other containers.
 - Media Manager only contacts your ClamAV, Radarr and Sonarr, and, for VPN Guard, `api.ipify.org` to look up public IPs.
 
+## Development
+
+The tests use only Python's standard library. From the repository folder:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+Every push and pull request runs these tests on GitHub. The workflow then builds the image and starts it to confirm the page loads, the health check answers, and the app runs as user 99. An image is only published if all of that passes.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
