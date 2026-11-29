@@ -40,6 +40,10 @@
             <span class="nav-icon integration-icon qbit-icon">Q</span><span class="nav-label">qBittorrent</span>
             <span class="nav-status" id="qbittorrent-nav-status" aria-label="qBittorrent not checked yet"></span>
           </button>
+          <button class="nav-item" type="button" data-page-target="plex" aria-current="false">
+            <span class="nav-icon integration-icon plex-icon">P</span><span class="nav-label">Plex</span>
+            <span class="nav-status" id="plex-nav-status" aria-label="Plex not checked yet"></span>
+          </button>
           <div class="nav-caption nav-caption-sub">MONITORING</div>
           <button class="nav-item" type="button" data-page-target="downloads" aria-current="false">
             <span class="nav-icon" aria-hidden="true">⇣</span><span class="nav-label">Downloads</span>
@@ -371,6 +375,44 @@
               </div>
             </section>
 
+            <section class="settings-page" data-settings-page="plex" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon plex-icon" aria-hidden="true">P</div>
+                  <div><h2>Plex</h2><p>Adds an In Plex step to the Downloads page and can tell you when something is ready to watch. Optional.</p></div>
+                  <span class="saved-pill" id="plex-key-state">No token saved</span>
+                </div>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Plex address</span>
+                    <input name="plex_url" type="url" placeholder="http://10.68.1.99:32400" />
+                    <small>Plex runs on port 32400, reachable from the Media Manager container.</small>
+                  </label>
+                  <label class="field">
+                    <span>Plex token</span>
+                    <input name="plex_token" type="password" autocomplete="new-password" placeholder="Paste your Plex token" />
+                    <small>Saved tokens are private. Leave blank to keep the current one.</small>
+                  </label>
+                </div>
+                <details class="plex-token-help">
+                  <summary>How do I find my Plex token?</summary>
+                  <ol>
+                    <li>Open Plex in your browser and sign in.</li>
+                    <li>Open any movie or episode, click <strong>⋯</strong> (More), then <strong>Get Info</strong>.</li>
+                    <li>Click <strong>View XML</strong>. A new tab opens; its address ends with <code>X-Plex-Token=…</code>. Copy the part after the <code>=</code>.</li>
+                  </ol>
+                  <p>The token works like a password for your Plex account, so keep it private.</p>
+                </details>
+                <label class="clear-key" id="plex-clear-wrap" hidden><input name="clear_plex_token" type="checkbox" /> Remove the saved Plex token</label>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" data-test="plex">Test Plex</button>
+                    <span class="test-result" id="result-plex" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <section class="settings-page" data-settings-page="notifications" hidden>
               <div class="settings-card">
                 <div class="card-heading">
@@ -392,12 +434,18 @@
                     <span>You'll be notified when</span>
                     <ul class="notify-list">
                       <li>VPN Guard stops apps (right away) or restarts them</li>
-                      <li>Radarr or Sonarr imports keep failing</li>
+                      <li>Radarr or Sonarr imports keep failing, or they won't import something</li>
                       <li>ClamAV can't scan downloads</li>
+                      <li>A download is stalled or has an error in qBittorrent</li>
                       <li>…and again when each problem is fixed</li>
                     </ul>
                   </div>
                 </div>
+                <label class="toggle-field notify-ready">
+                  <input name="notify_ready" type="checkbox" />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Tell me when something is ready to watch</strong><small>Sends a notification when a new movie or episode shows up in Plex. Needs the Plex connection.</small></span>
+                </label>
                 <div class="card-actions">
                   <div class="action-group">
                     <button class="button button-secondary" type="button" id="notify-test">Send test notification</button>

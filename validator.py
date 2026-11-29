@@ -66,7 +66,10 @@ def default_settings():
         "qbittorrent_url": os.getenv("QBITTORRENT_URL", ""),
         "qbittorrent_username": os.getenv("QBITTORRENT_USERNAME", ""),
         "qbittorrent_password": os.getenv("QBITTORRENT_PASSWORD", ""),
+        "plex_url": os.getenv("PLEX_URL", ""),
+        "plex_token": os.getenv("PLEX_TOKEN", ""),
         "notify_enabled": False,
+        "notify_ready": True,
         "notify_after_minutes": "15",
     }
 
@@ -78,7 +81,7 @@ def normalize_settings(raw):
     string_fields = (
         "input_path", "quarantine_path", "clamav_host", "clamav_scan_root",
         "radarr_url", "radarr_api_key", "sonarr_url", "sonarr_api_key",
-        "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
+        "qbittorrent_url", "qbittorrent_username", "qbittorrent_password", "plex_url", "plex_token",
         "radarr_import_root", "sonarr_import_root",
     )
     for field in string_fields:
@@ -91,6 +94,8 @@ def normalize_settings(raw):
         raise ValueError("VPN Guard enabled must be true or false.")
     if not isinstance(settings["notify_enabled"], bool):
         raise ValueError("Notifications on/off must be true or false.")
+    if not isinstance(settings["notify_ready"], bool):
+        raise ValueError("Ready-to-watch notifications on/off must be true or false.")
     if not isinstance(settings["vpn_auto_restart"], bool):
         raise ValueError("Auto-restart must be true or false.")
     for field in ("vpn_check_container",):
@@ -143,7 +148,7 @@ def normalize_settings(raw):
         if not minimum <= settings[field] <= maximum:
             raise ValueError(f"{field.replace('_', ' ').capitalize()} is outside the allowed range.")
 
-    for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr"), ("qbittorrent_url", "qBittorrent")):
+    for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr"), ("qbittorrent_url", "qBittorrent"), ("plex_url", "Plex")):
         value = settings[field].rstrip("/")
         if value:
             parsed = urlsplit(value)
@@ -339,11 +344,24 @@ if "last_error" not in _import_columns:
     db.execute("ALTER TABLE imports ADD COLUMN last_error TEXT")
 if "note" not in _import_columns:
     db.execute("ALTER TABLE imports ADD COLUMN note TEXT")
+if "imported_at" not in _import_columns:
+    db.execute("ALTER TABLE imports ADD COLUMN imported_at REAL")
+
+db.execute("""
+CREATE TABLE IF NOT EXISTS downloads (
+    key TEXT PRIMARY KEY,
+    title TEXT, release TEXT, app TEXT, episodes TEXT, quality TEXT,
+    indexer TEXT, size INTEGER,
+    grabbed_at REAL, downloaded_at REAL, checked_at REAL, imported_at REAL,
+    plex_at REAL, plex_checked_at REAL,
+    level TEXT, status TEXT, updated_at REAL, match_info TEXT
+)
+""")
 
 db.commit()
 
 
-SECRET_FIELDS = ("radarr_api_key", "sonarr_api_key", "qbittorrent_password")
+SECRET_FIELDS = ("radarr_api_key", "sonarr_api_key", "qbittorrent_password", "plex_token")
 
 
 def public_settings():
@@ -352,6 +370,7 @@ def public_settings():
         result["radarr_api_key_set"] = bool(CONFIG["radarr_api_key"])
         result["sonarr_api_key_set"] = bool(CONFIG["sonarr_api_key"])
         result["qbittorrent_password_set"] = bool(CONFIG["qbittorrent_password"])
+        result["plex_token_set"] = bool(CONFIG["plex_token"])
         return result
 
 
@@ -1539,6 +1558,8 @@ class SetupHandler(BaseHTTPRequestHandler):
                 result = test_arr_connection("Sonarr", candidate)
             elif path == "/api/test/qbittorrent":
                 result = test_qbittorrent_connection(candidate)
+            elif path == "/api/test/plex":
+                result = test_plex_connection(candidate)
             else:
                 self.send_json(404, {"ok": False, "message": "Not found."})
                 return
@@ -2425,31 +2446,35 @@ def media_manager_results():
     with DB_LOCK:
         rows = db.execute(
             """
-            SELECT j.job, j.result, j.timestamp, i.state, i.last_error, i.note
+            SELECT j.job, j.result, j.timestamp, i.state, i.last_error, i.note, i.imported_at
             FROM jobs AS j LEFT JOIN imports AS i ON i.signature = j.signature
             ORDER BY j.timestamp
             """
         ).fetchall()
     results = {}
-    for job, result, timestamp, state, error, note in rows:
+    for job, result, timestamp, state, error, note, imported_at in rows:
         name = job.split("/", 1)[-1]
-        results[name] = {"job": job, "result": result, "timestamp": timestamp,
-                         "import_state": state, "import_error": error or "", "import_note": note or ""}
+        try:
+            checked_at = datetime.fromisoformat(timestamp).timestamp()
+        except (TypeError, ValueError):
+            checked_at = 0
+        results[name] = {"job": job, "result": result, "timestamp": timestamp, "checked_at": checked_at,
+                         "import_state": state, "import_error": error or "", "import_note": note or "",
+                         "imported_at": imported_at or 0}
     return results
 
 
 def new_download(key):
     return {
-        "key": key, "title": "", "release": "", "app": "", "episodes": [], "quality": "",
+        "key": key, "title": "", "release": "", "name": "", "app": "", "episodes": [], "quality": "",
         "indexer": "", "size": 0, "progress": 0.0, "speed": 0, "eta": None,
         "added": 0, "completed": 0, "client": "", "client_state": "", "messages": [],
-        "has_torrent": False,
+        "has_torrent": False, "match": {},
     }
 
 
-def build_downloads(settings, include_all=False, now=None):
-    """Join qBittorrent, the Radarr/Sonarr queues and Media Manager's results."""
-    now = time.time() if now is None else now
+def collect_live(settings):
+    """Current downloads from the Radarr/Sonarr queues and qBittorrent."""
     sources = {}
     items = {}
 
@@ -2463,20 +2488,29 @@ def build_downloads(settings, include_all=False, now=None):
             continue
         for record in records:
             download_id = str(record.get("downloadId") or "").lower()
-            item = items.setdefault(download_id or f"{app}:{record.get('id')}",
-                                    new_download(download_id or f"{app}:{record.get('id')}"))
+            key = download_id or f"{app}:{record.get('id')}"
+            item = items.setdefault(key, new_download(key))
             item["app"] = app
             if app == "Radarr":
                 movie = record.get("movie") or {}
                 year = movie.get("year")
                 item["title"] = (f"{movie['title']} ({year})" if movie.get("title") and year
                                  else movie.get("title") or record.get("title", ""))
+                if movie.get("title"):
+                    item["match"] = {"kind": "movie", "title": movie["title"], "year": year}
             else:
                 series = record.get("series") or {}
                 item["title"] = series.get("title") or record.get("title", "")
                 label = episode_label(record)
                 if label and label not in item["episodes"]:
                     item["episodes"].append(label)
+                episode = record.get("episode") or {}
+                if series.get("title") and isinstance(episode.get("seasonNumber"), int):
+                    match = item["match"] or {"kind": "episodes", "show": series["title"], "episodes": []}
+                    pair = [episode["seasonNumber"], episode.get("episodeNumber")]
+                    if pair not in match["episodes"]:
+                        match["episodes"].append(pair)
+                    item["match"] = match
             item["release"] = item["release"] or record.get("title", "")
             item["quality"] = ((record.get("quality") or {}).get("quality") or {}).get("name", "") or item["quality"]
             item["indexer"] = record.get("indexer") or item["indexer"]
@@ -2516,23 +2550,77 @@ def build_downloads(settings, include_all=False, now=None):
         item["completed"] = torrent.get("completion_on") if (torrent.get("completion_on") or 0) > 0 else 0
         item["client_state"] = torrent.get("state", "")
         item["client"] = item["client"] or "qBittorrent"
-
-    results = media_manager_results()
-    output = []
-    for item in items.values():
-        names = [n for n in (item.get("name"), item["release"]) if n]
-        mm = next((results[n] for n in names if n in results), None)
-        output.append(describe_download(item, mm, now))
-
-    if not include_all:
-        output = [d for d in output if not d["finished"] or now - d["finished_at"] < RECENT_FINISHED_SECONDS]
-    rank = {"error": 0, "warning": 1, "working": 2, "waiting": 3, "done": 4}
-    output.sort(key=lambda d: (rank.get(d["level"], 5), -(d["finished_at"] or d["added"] or 0)))
-    return {"items": output, "sources": sources}
+    return items, sources
 
 
-def describe_download(item, mm, now):
-    """Stage tracker and one-line status for a joined download."""
+def match_result(results, names):
+    return next((results[name] for name in names if name and name in results), None)
+
+
+def plex_enabled(settings):
+    return bool(settings.get("plex_url") and settings.get("plex_token"))
+
+
+HISTORY_COLUMNS = ("key", "title", "release", "app", "episodes", "quality", "indexer", "size",
+                   "grabbed_at", "downloaded_at", "checked_at", "imported_at", "plex_at",
+                   "plex_checked_at", "level", "status", "updated_at", "match_info")
+
+
+def load_history():
+    with DB_LOCK:
+        rows = db.execute(f"SELECT {', '.join(HISTORY_COLUMNS)} FROM downloads").fetchall()
+    history = {}
+    for row in rows:
+        entry = dict(zip(HISTORY_COLUMNS, row))
+        for field, default in (("episodes", []), ("match_info", {})):
+            try:
+                entry[field] = json.loads(entry[field]) if entry[field] else default
+            except ValueError:
+                entry[field] = default
+        history[entry["key"]] = entry
+    return history
+
+
+def save_history(entry):
+    values = dict(entry)
+    values["episodes"] = json.dumps(values.get("episodes") or [])
+    values["match_info"] = json.dumps(values.get("match_info") or {})
+    with DB_LOCK:
+        db.execute(
+            f"INSERT OR REPLACE INTO downloads ({', '.join(HISTORY_COLUMNS)}) "
+            f"VALUES ({', '.join('?' for _ in HISTORY_COLUMNS)})",
+            [values.get(column) for column in HISTORY_COLUMNS],
+        )
+        db.commit()
+
+
+def apply_plex_stage(described, timeline, plex_on, now):
+    """Add the In Plex step once a download has been imported."""
+    if not plex_on:
+        return
+    stages = described["stages"]
+    if timeline.get("plex"):
+        stages["plex"] = "done"
+        described["level"], described["status"] = "done", "Ready to watch in Plex"
+    elif stages.get("imported") == "done":
+        imported_at = timeline.get("imported") or now
+        if now - imported_at > 30 * 60:
+            stages["plex"] = "warning"
+            described["level"] = "warning"
+            described["status"] = ("Imported, but not in Plex after 30 minutes. Check that Radarr/Sonarr tell Plex "
+                                   "to scan (Settings → Connect), or scan the library in Plex.")
+        else:
+            stages["plex"] = "current"
+            described["level"], described["status"] = "waiting", "Imported, waiting for Plex to add it"
+    elif stages.get("checked") == "skip":
+        stages["plex"] = "skip"
+    else:
+        stages["plex"] = "todo"
+
+
+def describe_download(item, mm, now, hist=None, plex_on=False):
+    """Stage tracker, timeline and one-line status for a joined download."""
+    hist = hist or {}
     progress = item["progress"]
     downloaded = progress >= 1 or (mm is not None)
     stages = {"grabbed": "done", "downloading": "done" if downloaded else "current",
@@ -2578,22 +2666,254 @@ def describe_download(item, mm, now):
 
     if item["messages"] and level not in ("error", "done"):
         level = "warning"
-    if finished and mm is not None:
-        try:
-            finished_at = datetime.fromisoformat(mm["timestamp"]).timestamp()
-        except (TypeError, ValueError):
-            finished_at = item["completed"] or now
-        finished_at = max(finished_at, item["completed"] or 0)
 
-    return {
+    timeline = {
+        "grabbed": hist.get("grabbed_at") or item["added"] or 0,
+        "downloaded": hist.get("downloaded_at") or (item["completed"] if downloaded else 0) or 0,
+        "checked": hist.get("checked_at") or (mm["checked_at"] if mm else 0),
+        "imported": hist.get("imported_at") or (mm["imported_at"] if mm and stages["imported"] == "done" else 0),
+        "plex": hist.get("plex_at") or 0,
+    }
+    if finished and mm is not None:
+        finished_at = max(timeline["imported"] or timeline["checked"] or now, item["completed"] or 0)
+
+    described = {
         "key": item["key"], "title": item["title"] or item["release"], "release": item["release"],
         "app": item["app"], "episodes": item["episodes"][:12], "episode_count": len(item["episodes"]),
         "quality": item["quality"], "indexer": item["indexer"], "client": item["client"],
         "size": item["size"], "progress": round(progress, 4), "speed": item["speed"], "eta": item["eta"],
         "added": item["added"], "stages": stages, "level": level, "status": status,
         "messages": item["messages"][:4], "finished": finished, "finished_at": finished_at,
+        "timeline": timeline, "live": True,
     }
+    apply_plex_stage(described, timeline, plex_on, now)
+    return described
 
+
+def describe_history(hist, mm, now, plex_on=False):
+    """A download that's no longer in qBittorrent or the Radarr/Sonarr queue."""
+    imported = hist.get("imported_at") or (mm["imported_at"] if mm and mm["import_state"] == "IMPORTED" else 0)
+    checked = hist.get("checked_at") or (mm["checked_at"] if mm else 0)
+    stages = {"grabbed": "done", "downloading": "done" if hist.get("downloaded_at") or checked else "warning",
+              "checked": "done" if checked else "todo", "imported": "done" if imported else "todo"}
+    if mm and mm["result"] == "REJECTED":
+        stages["checked"] = "error"
+        level, status = "error", "Rejected by Media Manager (see Activity for the reason)"
+    elif imported:
+        level, status = "done", "Imported into your library"
+    else:
+        level, status = "warning", "No longer in qBittorrent, Radarr or Sonarr (removed before it finished?)"
+    timeline = {"grabbed": hist.get("grabbed_at") or 0, "downloaded": hist.get("downloaded_at") or 0,
+                "checked": checked, "imported": imported, "plex": hist.get("plex_at") or 0}
+    episodes = hist.get("episodes") or []
+    described = {
+        "key": hist["key"], "title": hist.get("title") or hist.get("release") or "", "release": hist.get("release") or "",
+        "app": hist.get("app") or "", "episodes": episodes[:12], "episode_count": len(episodes),
+        "quality": hist.get("quality") or "", "indexer": hist.get("indexer") or "", "client": "",
+        "size": hist.get("size") or 0, "progress": 1.0 if stages["downloading"] == "done" else 0.0,
+        "speed": 0, "eta": None, "added": hist.get("grabbed_at") or 0, "stages": stages, "level": level,
+        "status": status, "messages": [], "finished": True,
+        "finished_at": imported or checked or hist.get("updated_at") or now,
+        "timeline": timeline, "live": False,
+    }
+    apply_plex_stage(described, timeline, plex_on, now)
+    return described
+
+
+def build_downloads(settings, include_all=False, now=None):
+    """Live downloads plus recent history, one row per download."""
+    now = time.time() if now is None else now
+    items, sources = collect_live(settings)
+    results = media_manager_results()
+    history = load_history()
+    plex_on = plex_enabled(settings)
+    output = []
+    for key, item in items.items():
+        mm = match_result(results, (item["name"], item["release"]))
+        output.append(describe_download(item, mm, now, history.get(key), plex_on))
+    for key, hist in history.items():
+        if key not in items:
+            output.append(describe_history(hist, match_result(results, (hist.get("release"),)), now, plex_on))
+
+    if not include_all:
+        output = [d for d in output if not d["finished"] or now - d["finished_at"] < RECENT_FINISHED_SECONDS]
+    rank = {"error": 0, "warning": 1, "working": 2, "waiting": 3, "done": 4}
+    output.sort(key=lambda d: (rank.get(d["level"], 5), -(d["finished_at"] or d["added"] or 0)))
+    if plex_on:
+        sources["Plex"] = {"ok": True}
+    return {"items": output, "sources": sources}
+
+
+# ---- background tracker ----
+
+PLEX_CHECK_SECONDS = 5 * 60
+PLEX_GIVE_UP_SECONDS = 3 * 24 * 60 * 60
+TRACKER_SECONDS = 60
+STALLED_STATES = {"stalledDL": "stalled", "error": "has an error", "missingFiles": "is missing its files"}
+
+
+def track_downloads(settings, now=None):
+    """Record when each download reaches each stage, look for it in Plex,
+    and raise or clear stalled-download problems. Runs every minute."""
+    now = time.time() if now is None else now
+    if not (settings.get("qbittorrent_url") or settings.get("radarr_url") or settings.get("sonarr_url")):
+        return
+    items, sources = collect_live(settings)
+    if not any(source.get("ok") for source in sources.values()):
+        return
+    results = media_manager_results()
+    history = load_history()
+    plex_on = plex_enabled(settings)
+    stalled_now = set()
+
+    for key, item in items.items():
+        mm = match_result(results, (item["name"], item["release"]))
+        if not item["app"] and mm is None:
+            continue  # not from Radarr/Sonarr and never checked: don't keep history
+        hist = history.get(key) or {"key": key}
+        described = describe_download(item, mm, now, hist, False)
+        stages, timeline = described["stages"], described["timeline"]
+        hist.update({
+            "title": described["title"] or hist.get("title"), "release": item["release"] or hist.get("release"),
+            "app": item["app"] or hist.get("app"),
+            "episodes": item["episodes"] or hist.get("episodes") or [],
+            "quality": item["quality"] or hist.get("quality"), "indexer": item["indexer"] or hist.get("indexer"),
+            "size": item["size"] or hist.get("size"),
+            "match_info": item["match"] or hist.get("match_info") or {},
+            "grabbed_at": hist.get("grabbed_at") or item["added"] or now,
+            "downloaded_at": hist.get("downloaded_at") or (
+                (item["completed"] or now) if stages["downloading"] == "done" else None),
+            "checked_at": hist.get("checked_at") or (timeline["checked"] or now
+                                                     if stages["checked"] in ("done", "error") else None),
+            "imported_at": hist.get("imported_at") or (timeline["imported"] or now
+                                                       if stages["imported"] == "done" else None),
+            "level": described["level"], "status": described["status"], "updated_at": now,
+        })
+        save_history(hist)
+        history[key] = hist
+
+        problem = STALLED_STATES.get(item["client_state"])
+        if problem and stages["downloading"] != "done":
+            stalled_now.add(key)
+            problem_set(f"download:{key}", f"Download {problem}: {described['title']}",
+                        f"{described['status']} ({int(item['progress'] * 100)}% downloaded).")
+
+    with PROBLEMS_LOCK:
+        old_keys = [k for k in PROBLEMS if k.startswith("download:") and k[len("download:"):] not in stalled_now]
+    for problem_key in old_keys:
+        problem_clear(problem_key, "The download is moving again (or was removed).")
+
+    if plex_on:
+        check_plex_for_imports(settings, history, now)
+
+
+def check_plex_for_imports(settings, history, now):
+    for hist in history.values():
+        imported_at = hist.get("imported_at")
+        if not imported_at or hist.get("plex_at") or now - imported_at > PLEX_GIVE_UP_SECONDS:
+            continue
+        if not hist.get("match_info") or now - (hist.get("plex_checked_at") or 0) < PLEX_CHECK_SECONDS:
+            continue
+        try:
+            found = plex_has(settings, hist["match_info"])
+        except Exception:
+            found = False
+        hist["plex_checked_at"] = now
+        if found:
+            hist["plex_at"] = now
+            hist["level"], hist["status"] = "done", "Ready to watch in Plex"
+            episodes = hist.get("episodes") or []
+            what = hist.get("title") or "A download"
+            if episodes:
+                what += f" ({episodes[0]})" if len(episodes) == 1 else f" ({len(episodes)} episodes)"
+            log(f"PLEX: {what} is ready to watch.")
+            with CONFIG_LOCK:
+                ready_on = CONFIG.get("notify_ready", True)
+            if ready_on:
+                notify("Ready to watch", f"{what} is now in Plex.", "normal")
+        save_history(hist)
+
+
+def download_tracker_worker():
+    while True:
+        try:
+            with CONFIG_LOCK:
+                settings = dict(CONFIG)
+            track_downloads(settings)
+        except Exception as exc:
+            log(f"ERROR Download tracker: {str(exc)[:200]}")
+        time.sleep(TRACKER_SECONDS)
+
+
+# ---- Plex ----
+
+def plex_get(settings, path):
+    request = urllib.request.Request(
+        settings["plex_url"] + path,
+        headers={"X-Plex-Token": settings["plex_token"], "Accept": "application/json",
+                 "X-Plex-Product": "Media Manager", "X-Plex-Client-Identifier": "media-manager"},
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8", "replace") or "{}")
+
+
+def test_plex_connection(candidate):
+    if not candidate.get("plex_url") or not candidate.get("plex_token"):
+        return {"ok": False, "configured": False, "message": "Enter the Plex address and token first."}
+    try:
+        sections = plex_get(candidate, "/library/sections").get("MediaContainer", {}).get("Directory", [])
+    except HTTPError as exc:
+        if exc.code == 401:
+            return {"ok": False, "message": "Plex rejected the token."}
+        return {"ok": False, "message": f"Plex answered with HTTP {exc.code}."}
+    except Exception as exc:
+        return {"ok": False, "message": f"Plex: {import_error_text(exc)}"}
+    return {"ok": True, "message": f"Connected to Plex ({len(sections)} librar{'y' if len(sections) == 1 else 'ies'})."}
+
+
+def simple_title(value):
+    text = "".join(ch for ch in str(value).lower() if ch.isalnum() or ch == " ")
+    text = " ".join(text.split())
+    return text[4:] if text.startswith("the ") else text
+
+
+def plex_search(settings, query):
+    """Movies and shows Plex finds for a title."""
+    found = []
+    try:
+        container = plex_get(settings, f"/hubs/search?query={quote(query)}&limit=20").get("MediaContainer", {})
+        for hub in container.get("Hub", []):
+            found.extend(hub.get("Metadata", []))
+    except HTTPError:
+        container = plex_get(settings, f"/search?query={quote(query)}").get("MediaContainer", {})
+        found.extend(container.get("Metadata", []))
+    return found
+
+
+def plex_has(settings, match):
+    """True once the movie, or every episode in a download, is in Plex."""
+    if match.get("kind") == "movie":
+        wanted, year = simple_title(match["title"]), match.get("year")
+        for item in plex_search(settings, match["title"]):
+            if item.get("type") != "movie" or simple_title(item.get("title", "")) != wanted:
+                continue
+            if not year or not item.get("year") or abs(int(item["year"]) - int(year)) <= 1:
+                return True
+        return False
+    if match.get("kind") == "episodes":
+        wanted = simple_title(match["show"])
+        shows = [item for item in plex_search(settings, match["show"])
+                 if item.get("type") == "show" and simple_title(item.get("title", "")) == wanted]
+        needed = {(s, e) for s, e in match.get("episodes", []) if isinstance(s, int) and isinstance(e, int)}
+        if not needed:
+            return False
+        for show in shows:
+            leaves = plex_get(settings, f"/library/metadata/{show['ratingKey']}/allLeaves")
+            have = {(ep.get("parentIndex"), ep.get("index")) for ep in leaves.get("MediaContainer", {}).get("Metadata", [])}
+            if needed <= have:
+                return True
+        return False
+    return False
 
 
 def process_pending_imports():
@@ -2638,10 +2958,10 @@ def process_pending_imports():
                 db.execute(
                     """
                     UPDATE imports
-                    SET state='IMPORTED'
+                    SET state='IMPORTED', imported_at=?
                     WHERE signature=?
                     """,
-                    (signature,)
+                    (time.time(), signature)
                 )
                 db.execute(
                     """
@@ -2676,10 +2996,10 @@ def process_pending_imports():
                 db.execute(
                     """
                     UPDATE imports
-                    SET state='IMPORTED'
+                    SET state='IMPORTED', imported_at=?
                     WHERE signature=?
                     """,
-                    (signature,)
+                    (time.time(), signature)
                 )
                 db.execute(
                     """
@@ -3048,6 +3368,8 @@ def main():
         daemon=True,
     )
     vpn_thread.start()
+
+    threading.Thread(target=download_tracker_worker, name="download-tracker", daemon=True).start()
 
     while True:
         try:

@@ -224,9 +224,11 @@ To find your home IP, VPN Guard runs a helper container for about a second every
 
 The **Downloads** page follows each download from the moment Radarr or Sonarr grabs it until it's in your library:
 
-**Grabbed → Downloading → Checked → Imported**
+**Grabbed → Downloading → Checked → Imported → In Plex**
 
-Each download shows the movie or show, which episodes, quality, size and indexer, live progress, speed and time left. A one-line status tells you what's happening or what's wrong, for example a stalled torrent, a warning from Radarr/Sonarr, a rejection, or a reason Sonarr won't import it. Problems are listed first. Finished downloads stay for two days; tick **Show older finished** to see everything.
+Each download shows the movie or show, which episodes, quality, size and indexer, live progress, speed and time left. A one-line status tells you what's happening or what's wrong, for example a stalled torrent, a warning from Radarr/Sonarr, a rejection, a reason Sonarr won't import it, or that Plex hasn't picked it up. Problems are listed first.
+
+A timeline shows when each step happened, for example "Grabbed 9:02 PM · downloaded in 12 min · checked 9:16 PM · imported 9:17 PM · in Plex 9:19 PM". Media Manager records these in the background every minute, even when the page is closed, and keeps downloads after qBittorrent, Radarr and Sonarr have forgotten them. Finished downloads stay on the page for two days; tick **Show older finished** to see the full history.
 
 It uses the Radarr and Sonarr connections you already have. For live progress and stalled-torrent warnings, connect qBittorrent:
 
@@ -235,6 +237,16 @@ It uses the Radarr and Sonarr connections you already have. For live progress an
 3. Click **Test qBittorrent**, then **Save changes**.
 
 The password is stored like the API keys: privately, and never sent back to the browser. Without qBittorrent, the page still works using Radarr's and Sonarr's own progress.
+
+### Plex (optional)
+
+Connect Plex to add the **In Plex** step and get told when something is ready to watch:
+
+1. Find your Plex token: open Plex in a browser, open any movie or episode, click **⋯ → Get Info → View XML**. The new tab's address ends with `X-Plex-Token=…`; copy the part after `=`.
+2. Open **Plex** in Media Manager's sidebar, enter the address (for example `http://10.68.1.99:32400`) and the token.
+3. Click **Test Plex**, then **Save changes**.
+
+After an import, Media Manager looks the movie (by title and year) or the episodes (by show, season and episode) up in Plex every 5 minutes, for up to 3 days. If it isn't there after 30 minutes, the download is flagged; usually Radarr/Sonarr aren't telling Plex to scan (**Settings → Connect** in Radarr/Sonarr).
 
 ## Notifications and health
 
@@ -251,6 +263,8 @@ You're notified when:
 - **VPN Guard stops apps.** This is sent right away as an alert. You're also told when VPN Guard restarts them.
 - **Radarr or Sonarr imports keep failing**, for example because the app is down or its IP changed.
 - **ClamAV can't scan downloads.**
+- **A download is stalled or has an error** in qBittorrent.
+- **Something is ready to watch** in Plex (with the Plex connection; turn off with **Tell me when something is ready to watch**).
 - **Each problem is fixed** ("Resolved: …").
 
 Problems are only reported once they've lasted **15 minutes** (change this under **Notify when a problem lasts**). Brief hiccups that fix themselves don't send anything.
@@ -261,7 +275,7 @@ To send a notification, Media Manager briefly starts a helper container from its
 
 - **Sidebar dots** (checked every minute and after saving):
   - **Folders:** green when the downloads folder is readable, the quarantine folder writable, and both `Movies` and `TV` exist; yellow if `Movies` or `TV` is missing; red if the folders can't be read or written.
-  - **Scanner, Radarr, Sonarr, qBittorrent:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
+  - **Scanner, Radarr, Sonarr, qBittorrent, Plex:** green when connected; yellow when set up but not answering (or the API key is rejected); red when not set up yet. Hover a dot for the reason.
   - **VPN Guard:** green when protected, yellow while waiting or checking, red when a check failed or apps were stopped.
 - **Top of the Media Manager page:** shows "Everything is working" (green), or the current problem and how long it has lasted (orange). It turns red if VPN Guard has stopped apps.
 - **Docker health check:** Docker marks Media Manager **unhealthy** when a problem has lasted past the notification delay, or when VPN Guard has stopped apps. Recent Unraid versions show this on the Docker page.
@@ -333,7 +347,7 @@ If you ran the older MediaValidator container, keep its history so old downloads
 - Radarr and Sonarr API keys are stored only in `/state/config.json`, readable by its owner only, and are never sent back to the browser. Leave a key field blank to keep the saved key.
 - The page uses plain HTTP. Keep it on your home network; for remote access, put it behind a VPN or an HTTPS reverse proxy with its own sign-in.
 - The Docker socket is only needed for VPN Guard. Without it, Media Manager cannot touch other containers.
-- Media Manager only contacts your ClamAV, Radarr and Sonarr, and, for VPN Guard, `api.ipify.org` to look up public IPs.
+- Media Manager only contacts the services you set up (ClamAV, Radarr, Sonarr, qBittorrent, Plex) and, for VPN Guard, `api.ipify.org` to look up public IPs. The qBittorrent password and Plex token are stored privately like the API keys.
 
 ## Development
 

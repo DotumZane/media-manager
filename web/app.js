@@ -20,6 +20,7 @@ const settingNames = [
   "settle_seconds", "import_retry_seconds", "vpn_check_container",
   "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
   "notify_after_minutes", "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
+  "plex_url", "plex_token",
 ];
 
 const pages = {
@@ -42,6 +43,11 @@ const pages = {
     kicker: "INTEGRATIONS / SONARR",
     title: "Sonarr",
     description: "Connect TV episode imports and choose the folder Sonarr uses for staged files.",
+  },
+  plex: {
+    kicker: "INTEGRATIONS / PLEX",
+    title: "Plex",
+    description: "Connect Plex to see when downloads are ready to watch.",
   },
   qbittorrent: {
     kicker: "INTEGRATIONS / QBITTORRENT",
@@ -85,6 +91,8 @@ function formSettings() {
   values.clear_radarr_api_key = form.elements.clear_radarr_api_key.checked;
   values.clear_sonarr_api_key = form.elements.clear_sonarr_api_key.checked;
   values.clear_qbittorrent_password = form.elements.clear_qbittorrent_password.checked;
+  values.clear_plex_token = form.elements.clear_plex_token.checked;
+  values.notify_ready = form.elements.notify_ready.checked;
   return values;
 }
 
@@ -608,11 +616,13 @@ function fillSettings(settings) {
   form.elements.vpn_enabled.checked = Boolean(settings.vpn_enabled);
   form.elements.vpn_auto_restart.checked = Boolean(settings.vpn_auto_restart);
   form.elements.notify_enabled.checked = Boolean(settings.notify_enabled);
+  form.elements.notify_ready.checked = settings.notify_ready !== false;
   vpnConfigCheckContainer = settings.vpn_check_container || "";
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
   setKeyState("Radarr", settings.radarr_api_key_set);
   setKeyState("Sonarr", settings.sonarr_api_key_set);
   setKeyState("qBittorrent", settings.qbittorrent_password_set, ["Password saved", "No password saved"]);
+  setKeyState("Plex", settings.plex_token_set, ["Token saved", "No token saved"]);
 }
 
 async function loadSettings() {
@@ -652,6 +662,8 @@ form.addEventListener("submit", async (event) => {
     form.elements.clear_sonarr_api_key.checked = false;
     form.elements.qbittorrent_password.value = "";
     form.elements.clear_qbittorrent_password.checked = false;
+    form.elements.plex_token.value = "";
+    form.elements.clear_plex_token.checked = false;
     savedSignature = signature();
     checkSavedSetup();
     updateDirtyState();
@@ -690,7 +702,35 @@ const STAGES = [
   ["downloading", "Downloading"],
   ["checked", "Checked"],
   ["imported", "Imported"],
+  ["plex", "In Plex"],
 ];
+
+function clockTime(seconds) {
+  const date = new Date(seconds * 1000);
+  const sameDay = new Date().toDateString() === date.toDateString();
+  return new Intl.DateTimeFormat(undefined, sameDay ? { timeStyle: "short" } : { dateStyle: "medium", timeStyle: "short" })
+    .format(date);
+}
+
+function took(from, to) {
+  const minutes = Math.max(1, Math.round((to - from) / 60));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+}
+
+function timelineText(timeline) {
+  const parts = [];
+  if (timeline.grabbed) parts.push(`Grabbed ${clockTime(timeline.grabbed)}`);
+  if (timeline.downloaded) {
+    parts.push(timeline.grabbed && timeline.downloaded > timeline.grabbed
+      ? `downloaded in ${took(timeline.grabbed, timeline.downloaded)}` : `downloaded ${clockTime(timeline.downloaded)}`);
+  }
+  if (timeline.checked) parts.push(`checked ${clockTime(timeline.checked)}`);
+  if (timeline.imported) parts.push(`imported ${clockTime(timeline.imported)}`);
+  if (timeline.plex) parts.push(`in Plex ${clockTime(timeline.plex)}`);
+  return parts.join(" · ");
+}
 
 function formatBytes(bytes) {
   if (!bytes) return "";
@@ -735,8 +775,9 @@ function renderDownload(item) {
   card.append(head);
 
   const track = document.createElement("ol");
-  track.className = "download-stages";
-  for (const [key, label] of STAGES) {
+  const stages = STAGES.filter(([key]) => key !== "plex" || item.stages.plex);
+  track.className = "download-stages stages-" + stages.length;
+  for (const [key, label] of stages) {
     const state = item.stages[key] || "todo";
     const step = createTextElement("li", "stage stage-" + state, label);
     step.setAttribute("aria-label", `${label}: ${state}`);
@@ -757,6 +798,8 @@ function renderDownload(item) {
   }
 
   card.append(createTextElement("p", "download-status", item.status));
+  const timeline = timelineText(item.timeline || {});
+  if (timeline) card.append(createTextElement("small", "download-timeline", timeline));
   for (const message of item.messages) card.append(createTextElement("small", "download-message", message));
   return card;
 }
@@ -800,6 +843,7 @@ const setupChecks = [
   { test: "radarr", dot: "#radarr-nav-status", good: "Connected to Radarr", failure: "warning" },
   { test: "sonarr", dot: "#sonarr-nav-status", good: "Connected to Sonarr", failure: "warning" },
   { test: "qbittorrent", dot: "#qbittorrent-nav-status", good: "Connected to qBittorrent", failure: "warning" },
+  { test: "plex", dot: "#plex-nav-status", good: "Connected to Plex", failure: "warning" },
 ];
 
 async function checkSavedSetup() {
