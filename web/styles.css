@@ -47,8 +47,7 @@ button { cursor: pointer; }
 .brand img { width: 34px; height: 34px; flex: none; border-radius: 10px; }
 .brand strong { display: block; font-family: Manrope, "DM Sans", sans-serif; font-size: 15px; font-weight: 750; letter-spacing: -.025em; }
 .brand small { display: block; margin-top: 4px; color: #aab7ae; font-family: "DM Mono", monospace; font-size: 9px; letter-spacing: .14em; }
-.nav-caption { margin: 0 11px 10px; color: #a0afa4; font-family: "DM Mono", monospace; font-size: 10px; font-weight: 600; letter-spacing: .13em; }
-.nav-caption-sub { margin-top: 18px; }
+.nav-caption { margin: 0 11px 6px; color: #a0afa4; font-family: "DM Mono", monospace; font-size: 10px; font-weight: 600; letter-spacing: .13em; }
 .side-nav { min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3a4a40 transparent; }
 .nav-item {
   width: 100%;
@@ -506,3 +505,14 @@ button { cursor: pointer; }
 .card-icon.jellyfin-icon { border-color: #e2d8f3; background: #f5f1fb; color: #6847ad; font-family: Manrope, sans-serif; font-size: 12px; }
 .overseerr-icon { background: #5a5fd0; }
 .card-icon.overseerr-icon { border-color: #dcdcf5; background: #f2f2fc; color: #4a4fb8; font-family: Manrope, sans-serif; font-size: 12px; }
+
+/* Sidebar groups */
+.nav-group { flex: none; display: flex; flex-direction: column; gap: 3px; }
+.nav-group + .nav-group { margin-top: 16px; }
+.nav-item.nav-unused .nav-label, .nav-item.nav-unused .nav-icon { opacity: .6; }
+.nav-more { flex: none; align-self: flex-start; margin: 12px 0 4px 11px; padding: 4px 9px; border: 1px dashed rgba(255,255,255,.16); border-radius: 6px; background: transparent; color: var(--sidebar-muted); font-size: 11px; font-weight: 600; }
+.nav-more:hover { border-color: rgba(255,255,255,.3); color: #fff; }
+@media (max-width: 700px) {
+  .nav-group { display: contents; }
+  .nav-more { margin: 0; white-space: nowrap; }
+}

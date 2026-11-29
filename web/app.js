@@ -51,12 +51,12 @@ const pages = {
     description: "What's on its way, where it is, and anything that needs you.",
   },
   prowlarr: {
-    kicker: "INTEGRATIONS / PROWLARR",
+    kicker: "LIBRARY / PROWLARR",
     title: "Prowlarr",
     description: "Connect Prowlarr to be warned when indexers stop working.",
   },
   pulsarr: {
-    kicker: "MEDIA & REQUESTS / PULSARR",
+    kicker: "REQUESTS / PULSARR",
     title: "Pulsarr",
     description: "Connect Pulsarr to see who requested each title and what hasn't been found yet.",
   },
@@ -81,37 +81,37 @@ const pages = {
     description: "Connect NZBGet so Usenet downloads can be followed and paused.",
   },
   jellyfin: {
-    kicker: "MEDIA & REQUESTS / JELLYFIN · EMBY",
+    kicker: "MEDIA SERVERS / JELLYFIN · EMBY",
     title: "Jellyfin / Emby",
     description: "Connect Jellyfin or Emby to see when downloads are ready to watch.",
   },
   overseerr: {
-    kicker: "MEDIA & REQUESTS / OVERSEERR · JELLYSEERR",
+    kicker: "REQUESTS / OVERSEERR · JELLYSEERR",
     title: "Overseerr / Jellyseerr",
     description: "Connect Overseerr or Jellyseerr to see who requested each title.",
   },
   folders: {
-    kicker: "CONFIGURATION / FOLDERS",
+    kicker: "SETUP / FOLDERS",
     title: "Folders",
     description: "Set the locations MediaValidator watches and where it stages approved files.",
   },
   scanner: {
-    kicker: "CONFIGURATION / SCANNER",
+    kicker: "SETUP / SCANNER",
     title: "Scanner",
     description: "Configure ClamAV and the schedule for checking completed downloads.",
   },
   radarr: {
-    kicker: "INTEGRATIONS / RADARR",
+    kicker: "LIBRARY / RADARR",
     title: "Radarr",
     description: "Connect movie imports and choose the folder Radarr uses for staged files.",
   },
   sonarr: {
-    kicker: "INTEGRATIONS / SONARR",
+    kicker: "LIBRARY / SONARR",
     title: "Sonarr",
     description: "Connect TV episode imports and choose the folder Sonarr uses for staged files.",
   },
   plex: {
-    kicker: "MEDIA & REQUESTS / PLEX",
+    kicker: "MEDIA SERVERS / PLEX",
     title: "Plex",
     description: "Connect Plex to see when downloads are ready to watch.",
   },
@@ -121,22 +121,22 @@ const pages = {
     description: "Connect qBittorrent so downloads can be followed live.",
   },
   downloads: {
-    kicker: "MONITORING / DOWNLOADS",
+    kicker: "OVERVIEW / DOWNLOADS",
     title: "Downloads",
     description: "Follow each download from Radarr or Sonarr through qBittorrent, Media Manager's checks and into your library.",
   },
   activity: {
-    kicker: "MONITORING / ACTIVITY",
+    kicker: "OVERVIEW / ACTIVITY",
     title: "Activity",
     description: "Review processed media, imports, and recent Media Manager events.",
   },
   notifications: {
-    kicker: "MONITORING / NOTIFICATIONS",
+    kicker: "SETUP / NOTIFICATIONS",
     title: "Notifications",
     description: "Choose when Media Manager sends Unraid notifications.",
   },
   "vpn-guard": {
-    kicker: "MONITORING / VPN GUARD",
+    kicker: "SETUP / VPN GUARD",
     title: "VPN Guard",
     description: "Check the VPN connection for a selected container and stop chosen apps if the check fails.",
   },
@@ -182,6 +182,38 @@ function updateDirtyState() {
   setSaveState(dirty ? "Unsaved changes" : "All changes saved", dirty ? "pending" : "");
 }
 
+// ---- Sidebar: services you haven't set up fold away ----
+let sidebarSettings = {};
+let showUnusedServices = false;
+try { showUnusedServices = localStorage.getItem("mm-show-unused-services") === "1"; } catch (error) { /* not saved */ }
+
+function arrangeSidebar(settings) {
+  if (settings) sidebarSettings = settings;
+  let unused = 0;
+  for (const item of document.querySelectorAll("[data-uses-setting]")) {
+    const notSetUp = !sidebarSettings[item.dataset.usesSetting];
+    item.classList.toggle("nav-unused", notSetUp);
+    if (notSetUp) unused += 1;
+    // Keep the page you're on visible, even while setting it up.
+    item.hidden = notSetUp && !showUnusedServices && item.dataset.pageTarget !== activePage;
+  }
+  for (const group of document.querySelectorAll("[data-nav-group]")) {
+    group.hidden = !Array.from(group.querySelectorAll(".nav-item")).some((item) => !item.hidden);
+  }
+  const more = document.querySelector("#nav-more");
+  more.hidden = unused === 0;
+  more.setAttribute("aria-expanded", String(showUnusedServices));
+  more.textContent = showUnusedServices
+    ? "Hide services you don't use"
+    : `+ ${unused} more service${unused === 1 ? "" : "s"}`;
+}
+
+document.querySelector("#nav-more").addEventListener("click", () => {
+  showUnusedServices = !showUnusedServices;
+  try { localStorage.setItem("mm-show-unused-services", showUnusedServices ? "1" : "0"); } catch (error) { /* not saved */ }
+  arrangeSidebar();
+});
+
 function showPage(name) {
   const page = pages[name];
   if (!page) return;
@@ -195,6 +227,7 @@ function showPage(name) {
     if (active) item.setAttribute("aria-current", "page");
     else item.setAttribute("aria-current", "false");
   }
+  arrangeSidebar();
   document.querySelector("#page-kicker").textContent = page.kicker;
   document.querySelector("#page-title").textContent = page.title;
   document.querySelector("#page-description").textContent = page.description;
@@ -688,6 +721,7 @@ function fillSettings(settings) {
   vpnConfigCheckContainer = settings.vpn_check_container || "";
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
   for (const [service, field, labels] of SECRETS) setKeyState(service, settings[field + "_set"], labels);
+  arrangeSidebar(settings);
 }
 
 async function loadSettings() {

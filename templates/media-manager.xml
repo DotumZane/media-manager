@@ -24,6 +24,11 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.12.0 (2026-11-29)
+- Tidier sidebar: Overview (Dashboard, Downloads, Activity) comes first, then Setup, Library, Download clients, Media servers and Requests. Services you haven't set up are folded away behind "+ N more services".
+- Transmission: a blocked IP (rpc-whitelist) is now explained instead of reported as a rejected key.
+- The README is now a complete setup and user guide.
+
 ### 1.11.0 (2026-11-29)
 - More download clients: Transmission, Deluge, SABnzbd and NZBGet, alongside qBittorrent, with live progress, stalled warnings and Pause/Resume. Usenet downloads show when they're unpacking.
 - Jellyfin and Emby: an In Jellyfin/In Emby step, Ready to watch notifications and a Scan button, instead of or as well as Plex.

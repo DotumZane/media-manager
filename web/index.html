@@ -19,84 +19,98 @@
           <span><strong>Media Manager</strong><small>SERVER SETTINGS</small></span>
         </a>
 
-        <nav class="side-nav" aria-label="Settings sections">
-          <button class="nav-item active" type="button" data-page-target="dashboard" aria-current="page">
-            <span class="nav-icon" aria-hidden="true">◫</span><span class="nav-label">Dashboard</span>
-          </button>
-          <div class="nav-caption nav-caption-sub">CONFIGURATION</div>
-          <button class="nav-item" type="button" data-page-target="folders" aria-current="false">
-            <span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Folders</span>
-            <span class="nav-status" id="folders-nav-status" aria-label="Folders not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="scanner" aria-current="false">
-            <span class="nav-icon" aria-hidden="true">⌁</span><span class="nav-label">Scanner</span>
-            <span class="nav-status" id="scanner-nav-status" aria-label="ClamAV not checked yet"></span>
-          </button>
-          <div class="nav-caption nav-caption-sub">INTEGRATIONS</div>
-          <button class="nav-item" type="button" data-page-target="radarr" aria-current="false">
-            <span class="nav-icon integration-icon radarr-icon">R</span><span class="nav-label">Radarr</span>
-            <span class="nav-status" id="radarr-nav-status" aria-label="Radarr not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="sonarr" aria-current="false">
-            <span class="nav-icon integration-icon sonarr-icon">S</span><span class="nav-label">Sonarr</span>
-            <span class="nav-status" id="sonarr-nav-status" aria-label="Sonarr not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="prowlarr" aria-current="false">
-            <span class="nav-icon integration-icon prowlarr-icon">P</span><span class="nav-label">Prowlarr</span>
-            <span class="nav-status" id="prowlarr-nav-status" aria-label="Prowlarr not checked yet"></span>
-          </button>
-          <div class="nav-caption nav-caption-sub">DOWNLOAD CLIENTS</div>
-          <button class="nav-item" type="button" data-page-target="qbittorrent" aria-current="false">
-            <span class="nav-icon integration-icon qbit-icon">Q</span><span class="nav-label">qBittorrent</span>
-            <span class="nav-status" id="qbittorrent-nav-status" aria-label="qBittorrent not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="transmission" aria-current="false">
-            <span class="nav-icon integration-icon transmission-icon">T</span><span class="nav-label">Transmission</span>
-            <span class="nav-status" id="transmission-nav-status" aria-label="Transmission not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="deluge" aria-current="false">
-            <span class="nav-icon integration-icon deluge-icon">D</span><span class="nav-label">Deluge</span>
-            <span class="nav-status" id="deluge-nav-status" aria-label="Deluge not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="sabnzbd" aria-current="false">
-            <span class="nav-icon integration-icon sabnzbd-icon">Z</span><span class="nav-label">SABnzbd</span>
-            <span class="nav-status" id="sabnzbd-nav-status" aria-label="SABnzbd not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="nzbget" aria-current="false">
-            <span class="nav-icon integration-icon nzbget-icon">G</span><span class="nav-label">NZBGet</span>
-            <span class="nav-status" id="nzbget-nav-status" aria-label="NZBGet not checked yet"></span>
-          </button>
-          <div class="nav-caption nav-caption-sub">MEDIA &amp; REQUESTS</div>
-          <button class="nav-item" type="button" data-page-target="plex" aria-current="false">
-            <span class="nav-icon integration-icon plex-icon">P</span><span class="nav-label">Plex</span>
-            <span class="nav-status" id="plex-nav-status" aria-label="Plex not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="jellyfin" aria-current="false">
-            <span class="nav-icon integration-icon jellyfin-icon">J</span><span class="nav-label">Jellyfin / Emby</span>
-            <span class="nav-status" id="jellyfin-nav-status" aria-label="Jellyfin / Emby not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="pulsarr" aria-current="false">
-            <span class="nav-icon integration-icon pulsarr-icon">W</span><span class="nav-label">Pulsarr</span>
-            <span class="nav-status" id="pulsarr-nav-status" aria-label="Pulsarr not checked yet"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="overseerr" aria-current="false">
-            <span class="nav-icon integration-icon overseerr-icon">O</span><span class="nav-label">Overseerr</span>
-            <span class="nav-status" id="overseerr-nav-status" aria-label="Overseerr not checked yet"></span>
-          </button>
-          <div class="nav-caption nav-caption-sub">MONITORING</div>
-          <button class="nav-item" type="button" data-page-target="downloads" aria-current="false">
-            <span class="nav-icon" aria-hidden="true">⇣</span><span class="nav-label">Downloads</span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="vpn-guard" aria-current="false">
-            <span class="nav-icon vpn-icon" aria-hidden="true">⛨</span><span class="nav-label">VPN Guard</span>
-            <span class="nav-status" id="vpn-nav-status" aria-label="VPN Guard is off"></span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="notifications" aria-current="false">
-            <span class="nav-icon" aria-hidden="true">◔</span><span class="nav-label">Notifications</span>
-          </button>
-          <button class="nav-item" type="button" data-page-target="activity" aria-current="false">
-            <span class="nav-icon" aria-hidden="true">≋</span><span class="nav-label">Activity</span>
-          </button>
+        <nav class="side-nav" aria-label="Sections">
+          <div class="nav-group" data-nav-group>
+            <div class="nav-caption">OVERVIEW</div>
+            <button class="nav-item active" type="button" data-page-target="dashboard" aria-current="page">
+              <span class="nav-icon" aria-hidden="true">◫</span><span class="nav-label">Dashboard</span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="downloads" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">⇣</span><span class="nav-label">Downloads</span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="activity" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">≋</span><span class="nav-label">Activity</span>
+            </button>
+          </div>
+          <div class="nav-group" data-nav-group>
+            <div class="nav-caption">SETUP</div>
+            <button class="nav-item" type="button" data-page-target="folders" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Folders</span>
+              <span class="nav-status" id="folders-nav-status" aria-label="Folders not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="scanner" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">⌁</span><span class="nav-label">Scanner</span>
+              <span class="nav-status" id="scanner-nav-status" aria-label="ClamAV not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="vpn-guard" aria-current="false">
+              <span class="nav-icon vpn-icon" aria-hidden="true">⛨</span><span class="nav-label">VPN Guard</span>
+              <span class="nav-status" id="vpn-nav-status" aria-label="VPN Guard is off"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="notifications" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">◔</span><span class="nav-label">Notifications</span>
+            </button>
+          </div>
+          <div class="nav-group" data-nav-group>
+            <div class="nav-caption">LIBRARY</div>
+            <button class="nav-item" type="button" data-page-target="radarr" aria-current="false">
+              <span class="nav-icon integration-icon radarr-icon">R</span><span class="nav-label">Radarr</span>
+              <span class="nav-status" id="radarr-nav-status" aria-label="Radarr not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="sonarr" aria-current="false">
+              <span class="nav-icon integration-icon sonarr-icon">S</span><span class="nav-label">Sonarr</span>
+              <span class="nav-status" id="sonarr-nav-status" aria-label="Sonarr not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="prowlarr" data-uses-setting="prowlarr_url" aria-current="false">
+              <span class="nav-icon integration-icon prowlarr-icon">P</span><span class="nav-label">Prowlarr</span>
+              <span class="nav-status" id="prowlarr-nav-status" aria-label="Prowlarr not checked yet"></span>
+            </button>
+          </div>
+          <div class="nav-group" data-nav-group>
+            <div class="nav-caption">DOWNLOAD CLIENTS</div>
+            <button class="nav-item" type="button" data-page-target="qbittorrent" data-uses-setting="qbittorrent_url" aria-current="false">
+              <span class="nav-icon integration-icon qbit-icon">Q</span><span class="nav-label">qBittorrent</span>
+              <span class="nav-status" id="qbittorrent-nav-status" aria-label="qBittorrent not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="transmission" data-uses-setting="transmission_url" aria-current="false">
+              <span class="nav-icon integration-icon transmission-icon">T</span><span class="nav-label">Transmission</span>
+              <span class="nav-status" id="transmission-nav-status" aria-label="Transmission not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="deluge" data-uses-setting="deluge_url" aria-current="false">
+              <span class="nav-icon integration-icon deluge-icon">D</span><span class="nav-label">Deluge</span>
+              <span class="nav-status" id="deluge-nav-status" aria-label="Deluge not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="sabnzbd" data-uses-setting="sabnzbd_url" aria-current="false">
+              <span class="nav-icon integration-icon sabnzbd-icon">Z</span><span class="nav-label">SABnzbd</span>
+              <span class="nav-status" id="sabnzbd-nav-status" aria-label="SABnzbd not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="nzbget" data-uses-setting="nzbget_url" aria-current="false">
+              <span class="nav-icon integration-icon nzbget-icon">G</span><span class="nav-label">NZBGet</span>
+              <span class="nav-status" id="nzbget-nav-status" aria-label="NZBGet not checked yet"></span>
+            </button>
+          </div>
+          <div class="nav-group" data-nav-group>
+            <div class="nav-caption">MEDIA SERVERS</div>
+            <button class="nav-item" type="button" data-page-target="plex" data-uses-setting="plex_url" aria-current="false">
+              <span class="nav-icon integration-icon plex-icon">P</span><span class="nav-label">Plex</span>
+              <span class="nav-status" id="plex-nav-status" aria-label="Plex not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="jellyfin" data-uses-setting="jellyfin_url" aria-current="false">
+              <span class="nav-icon integration-icon jellyfin-icon">J</span><span class="nav-label">Jellyfin / Emby</span>
+              <span class="nav-status" id="jellyfin-nav-status" aria-label="Jellyfin / Emby not checked yet"></span>
+            </button>
+          </div>
+          <div class="nav-group" data-nav-group>
+            <div class="nav-caption">REQUESTS</div>
+            <button class="nav-item" type="button" data-page-target="pulsarr" data-uses-setting="pulsarr_url" aria-current="false">
+              <span class="nav-icon integration-icon pulsarr-icon">W</span><span class="nav-label">Pulsarr</span>
+              <span class="nav-status" id="pulsarr-nav-status" aria-label="Pulsarr not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="overseerr" data-uses-setting="overseerr_url" aria-current="false">
+              <span class="nav-icon integration-icon overseerr-icon">O</span><span class="nav-label">Overseerr</span>
+              <span class="nav-status" id="overseerr-nav-status" aria-label="Overseerr not checked yet"></span>
+            </button>
+          </div>
+          <button class="nav-more" id="nav-more" type="button" aria-expanded="false" hidden></button>
         </nav>
 
         <div class="sidebar-bottom">

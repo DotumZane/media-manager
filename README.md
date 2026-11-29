@@ -151,7 +151,7 @@ If your apps are on a custom Docker network where each has its own IP, give Rada
 
 ## Setup, step by step
 
-Each page in the sidebar has a **Test** or **Check** button. Fill in the page, click the button, and when it says it's connected click **Save changes** at the top right. The dot next to each page in the sidebar turns **green** once it works.
+Each page in the sidebar has a **Test** or **Check** button. Services you haven't set up are folded away; click **+ N more services** at the bottom of the sidebar to show them. Fill in the page, click the button, and when it says it's connected click **Save changes** at the top right. The dot next to each page in the sidebar turns **green** once it works.
 
 Steps 1–3 are required. The rest are optional; do the ones for the services you use.
 
