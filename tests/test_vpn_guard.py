@@ -119,6 +119,57 @@ class StopAndRestartTests(unittest.TestCase):
         self.assertEqual(self.docker.started, ["qbittorrent"])
         self.assertFalse(self.docker.running["sonarr"])
 
+    def restart_window(self):
+        self.trip()
+        self.docker.vpn_up = True
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 600
+
+    def test_app_that_exits_right_away_is_tried_again(self):
+        self.restart_window()
+        real_start = self.docker.start
+        self.docker.start = lambda cid: None if cid == "id-sonarr" else real_start(cid)
+        self.mm.start_container = self.docker.start
+        self.mm.run_vpn_recovery_check()
+        status = self.status()
+        self.assertTrue(status["tripped"], "still waiting on sonarr")
+        self.assertEqual(status["stopped_containers"], ["sonarr"])
+        self.assertIn("Could not start: sonarr", status["last_message"])
+        self.assertTrue(self.docker.running["qbittorrent"])
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(self.status()["restart_attempts"], 1, "waits before trying again")
+        self.mm.start_container = real_start
+        self.clock.now += 30
+        self.mm.run_vpn_recovery_check()
+        self.assertTrue(self.docker.running["sonarr"])
+        self.assertFalse(self.status()["tripped"])
+        self.assertIn("Took 2 tries", self.status()["last_message"])
+
+    def test_start_error_keeps_retrying_and_notifies_once(self):
+        self.restart_window()
+        notes = []
+        self.mm.notify = lambda title, message, level="normal": notes.append(title)
+        def broken(cid):
+            raise RuntimeError("Docker returned 500: Address already in use")
+        self.mm.start_container = broken
+        for _ in range(5):
+            self.mm.run_vpn_recovery_check()
+            self.clock.now += 900
+        status = self.status()
+        self.assertTrue(status["tripped"])
+        self.assertEqual(status["restart_attempts"], 5)
+        self.assertIn("Address already in use", status["last_message"])
+        self.assertEqual(notes, ["VPN Guard couldn't restart apps"])
+
+    def test_app_started_by_hand_counts(self):
+        self.restart_window()
+        self.mm.start_container = lambda cid: None
+        self.mm.run_vpn_recovery_check()
+        self.docker.running.update(qbittorrent=True, sonarr=True)
+        self.clock.now += 30
+        self.mm.run_vpn_recovery_check()
+        self.assertFalse(self.status()["tripped"])
+
     def test_auto_restart_needs_check_container_running(self):
         with self.assertRaises(ValueError) as caught:
             self.mm.normalize_settings(dict(BASE, vpn_shutdown_containers=["gluetun", "qbittorrent"]))

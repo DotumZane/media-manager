@@ -427,7 +427,15 @@ VPN_STATUS = {
     "stopped_containers": [],
     "recovery_started": 0,
     "restart_at": "",
+    "restart_attempts": 0,
+    "next_restart_try": 0,
 }
+
+# After the VPN is back, apps are started one at a time and checked; any that
+# didn't come up are tried again with a growing wait, until they run.
+RESTART_SETTLE_SECONDS = 5
+RESTART_RETRY_SECONDS = (30, 60, 120, 300, 600, 900)
+RESTART_NOTIFY_AFTER = 3
 
 
 class UnixSocketHTTPConnection(http.client.HTTPConnection):
@@ -896,8 +904,9 @@ def stop_container(container_id, grace_seconds=10):
 
 def start_container(container_id):
     encoded_id = quote(container_id, safe="")
-    # 304 means the container is already running.
-    docker_request("POST", f"/containers/{encoded_id}/start", timeout=15, ok_statuses=(304,))
+    # 304 means the container is already running. Docker can be slow to start
+    # a container on a busy macvlan network, so allow plenty of time.
+    docker_request("POST", f"/containers/{encoded_id}/start", timeout=60, ok_statuses=(304,))
 
 
 def record_vpn_failure(settings, containers, timestamp, failure, check_address="", container_address="", trigger=True):
@@ -1111,31 +1120,70 @@ def run_vpn_recovery_check():
                 ),
             )
 
+        if now < status.get("next_restart_try", 0):
+            return status
+
         by_name = {item["name"]: item for item in containers}
-        started, errors = [], []
+        errors = {}
         for name in stopped_names:
             item = by_name.get(name)
             if not item:
-                errors.append(f"{name}: not found")
+                errors[name] = "not found"
+            elif not item["running"]:
+                try:
+                    start_container(item["id"])
+                except Exception as exc:
+                    errors[name] = str(exc)[:160]
+                time.sleep(RESTART_SETTLE_SECONDS)  # one at a time, so they don't race for network addresses
+
+        # Docker accepting the start doesn't mean the app stayed up; look again.
+        try:
+            by_name = {item["name"]: item for item in docker_container_records()}
+        except Exception as exc:
+            by_name = {}
+            reason = docker_connection_message(exc)
+        not_running = []
+        for name in stopped_names:
+            item = by_name.get(name)
+            if item and item["running"]:
+                errors.pop(name, None)
                 continue
-            try:
-                start_container(item["id"])
-                started.append(name)
-            except Exception as exc:
-                errors.append(f"{name}: {str(exc)[:160]}")
-        message = f"VPN stable for {settings['vpn_restart_after_minutes']} minute(s)."
-        if started:
-            message += " Started: " + ", ".join(started) + "."
-        if errors:
-            message += " Could not start: " + "; ".join(errors) + "."
-        log(("ERROR VPN GUARD: " if errors else "VPN GUARD: ") + message)
-        notify("VPN Guard restarted apps", message, "warning" if errors else "normal")
+            not_running.append(name)
+            if name not in errors:
+                errors[name] = (item["status"] or item["state"] or "stopped") if item else (reason or "not found")
+        started = [name for name in stopped_names if name not in not_running]
+        attempts = int(status.get("restart_attempts", 0)) + 1
+        problems = "; ".join(f"{name}: {errors[name]}" for name in not_running)
+
+        if not_running:
+            wait = RESTART_RETRY_SECONDS[min(attempts, len(RESTART_RETRY_SECONDS)) - 1]
+            message = "VPN is back."
+            if started:
+                message += " Started: " + ", ".join(started) + "."
+            when = f"{wait // 60} minute(s)" if wait >= 60 else f"{wait} seconds"
+            message += f" Could not start: {problems}. Trying again in {when}."
+            log("ERROR VPN GUARD: " + message + f" (attempt {attempts})")
+            if attempts == RESTART_NOTIFY_AFTER:
+                notify("VPN Guard couldn't restart apps", message, "alert")
+            return set_vpn_status(
+                last_check=timestamp, check_ok=True,
+                check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
+                stopped_containers=not_running, recovery_started=started_at, restart_at="",
+                restart_attempts=attempts, next_restart_try=now + wait, last_message=message,
+            )
+
+        message = f"VPN stable for {settings['vpn_restart_after_minutes']} minute(s). Started: {', '.join(stopped_names)}."
+        if attempts > 1:
+            message += f" (Took {attempts} tries.)"
+        log("VPN GUARD: " + message)
+        notify("VPN Guard restarted apps", message, "normal")
         return set_vpn_status(
             state="protected", enabled=settings["vpn_enabled"], tripped=False,
             last_check=timestamp, check_ok=True,
             check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
             consecutive_failures=0, stopped_containers=[],
-            recovery_started=0, restart_at="", last_message=message,
+            recovery_started=0, restart_at="", restart_attempts=0, next_restart_try=0,
+            last_message=message,
         )
 
 

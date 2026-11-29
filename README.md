@@ -356,6 +356,8 @@ Tick the apps to stop when the VPN fails, usually your download client plus Rada
 
 Turn on **Restart apps when the VPN is stable again** and set **Stable for** (10 minutes by default). After a stop, VPN Guard keeps checking; once every check has passed for that long, it starts the apps it stopped. Any failed check restarts the countdown. Apps you stopped yourself are left alone.
 
+Apps are started one at a time, and VPN Guard checks each one is still running afterwards. If one didn't start or quit straight away, it's tried again after 30 seconds, then with longer gaps (up to 15 minutes) until it runs. The reason shows on the VPN Guard page and in the log, and you get a notification after the third failed try. Starting the app yourself also counts.
+
 Auto-restart needs the checked container to keep running, so it can't also be in the stop list. Checking **Media Manager (this app)** or a VPN container avoids this.
 
 Without auto-restart, a stop lasts until you start the apps yourself and click **Re-arm after a stop**. A stop is remembered if Media Manager restarts.
