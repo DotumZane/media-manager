@@ -134,6 +134,23 @@ class QbitConnectionTests(unittest.TestCase):
         message = self.mm.test_qbittorrent_connection(self.settings())["message"]
         self.assertIn("Host header validation", message)
 
+    def test_failed_sign_in_is_not_repeated_in_the_background(self):
+        # The Downloads page polls every 5 seconds; retrying each time would get
+        # Media Manager banned by qBittorrent after 5 failures.
+        wrong = self.settings("nope")
+        for _ in range(10):
+            with self.assertRaises(RuntimeError) as caught:
+                self.mm.qbit_torrents(wrong)
+        self.assertEqual(self.qbit.logins, 1)
+        self.assertIn("click Test", str(caught.exception))
+        self.mm.test_qbittorrent_connection(wrong)
+        self.assertEqual(self.qbit.logins, 2, "the Test button always tries")
+        self.mm.qbit_torrents(self.settings())
+        self.assertEqual(self.qbit.logins, 3, "new settings try straight away")
+        with self.assertRaises(RuntimeError):  # the success cleared the earlier failure
+            self.mm.qbit_torrents(wrong)
+        self.assertEqual(self.qbit.logins, 4)
+
     def test_session_is_reused(self):
         for _ in range(3):
             self.mm.qbit_torrents(self.settings())

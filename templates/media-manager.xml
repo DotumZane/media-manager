@@ -22,6 +22,9 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.7.2 (2026-11-29)
+- qBittorrent: after a failed sign-in, Media Manager stops signing in on its own (the Downloads page and tracker used to retry every few seconds, which got it banned by qBittorrent). Click Test, or change the settings, to try again.
+
 ### 1.7.1 (2026-11-29)
 - qBittorrent: sign-in now works with newer qBittorrent versions that name their session cookie differently, and a refused connection explains what to change in qBittorrent instead of saying the key was wrong.
 

@@ -2319,6 +2319,11 @@ def update_blocked_problem():
 
 QBIT_LOCK = threading.Lock()
 QBIT_SESSION = {"key": None, "cookie": ""}
+# After a failed sign-in, background polling stops signing in until this
+# passes, the settings change, or the Test button succeeds. qBittorrent bans
+# an address after 5 failures, and the Downloads page polls every 5 seconds.
+QBIT_LOGIN_FAILURE = {"key": None, "until": 0, "error": ""}
+QBIT_LOGIN_BACKOFF_SECONDS = 30 * 60
 RECENT_FINISHED_SECONDS = 48 * 60 * 60
 
 
@@ -2382,7 +2387,15 @@ def qbit_get(settings, path, use_cache=True):
         except HTTPError as exc:
             if exc.code not in (401, 403):
                 raise
-        cookie = qbit_login(settings)
+        if use_cache and QBIT_LOGIN_FAILURE["key"] == key and time.time() < QBIT_LOGIN_FAILURE["until"]:
+            raise RuntimeError(QBIT_LOGIN_FAILURE["error"] + " (Not retrying on its own for now: "
+                               "click Test on the qBittorrent page to try again.)")
+        try:
+            cookie = qbit_login(settings)
+        except RuntimeError as exc:
+            QBIT_LOGIN_FAILURE.update(key=key, until=time.time() + QBIT_LOGIN_BACKOFF_SECONDS, error=str(exc))
+            raise
+        QBIT_LOGIN_FAILURE.update(key=None, until=0, error="")
         try:
             result = qbit_call(settings, path, cookie=cookie)[0]
         except HTTPError as exc:
