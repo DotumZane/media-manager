@@ -5710,7 +5710,7 @@ TOOL_WATCH = {"makemkv": {"since": 0.0, "entry": None, "label": "", "last": ""},
               "handbrake": {"since": 0.0, "entry": None, "last": ""}}
 WATCHED = []          # what MakeMKV's and HandBrake's own automatic modes are doing
 WATCH_STARTED = time.time()
-SERVICE_PREFIX = re.compile(r"^\[(?!makemkvcon\])[\w.-]+\]\s+")
+SERVICE_PREFIX = re.compile(r"^\[(?!makemkvcon\])[\w.-]+ *\]\s+")
 
 
 def docker_time(text):

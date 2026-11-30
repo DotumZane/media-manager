@@ -477,6 +477,20 @@ class WatchToolsTests(DiscTestCase):
         self.assertEqual(self.watched()[0]["state"], "skipped")
         self.assertIn("Eject it and put it back in", self.watched()[0]["message"])
 
+    def test_real_container_log(self):
+        """Lines as jlesage's MakeMKV container really writes them (service names padded)."""
+        self.say("MakeMKV", "[supervisor    ] starting service 'autodiscripper'...",
+                 "[autodiscripper] Disc detected in drive 0 (/dev/sr0): JOHN_WICK_3_PARABELLUM.",
+                 "[autodiscripper] Not backing up disc: Service first run. Eject and re-insert the disc to rip it.",
+                 "[autodiscripper] Ready.",
+                 "[autodiscripper  ] Disc detected in drive 0 (/dev/sr0): KLAUS.",
+                 "[autodiscripper  ] Starting disc rip...",
+                 "[autodiscripper  ] [makemkvcon] Current progress - 10%, Total progress - 7%")
+        self.mm.watch_tools(self.settings())
+        jobs = self.watched()
+        self.assertEqual([(j["title"], j["state"]) for j in jobs], [("KLAUS", "ripping"), ("JOHN_WICK_3_PARABELLUM", "skipped")])
+        self.assertEqual(jobs[0]["progress"], 7.0)
+
     def test_handbrake_conversion(self):
         self.say("HandBrake-for-Nvidia",
                  "[autovideoconverter] Starting conversion of '/watch/KLAUS/title_t00.mkv' (4f2a) using preset 'Hardware/H.265 NVENC 1080p'...",
