@@ -1444,8 +1444,15 @@ function clockText(seconds) {
   return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function ripInProgress(data) {
+  return data.jobs.find((job) => !job.watched && job.label === data.disc.label
+    && ["waiting", "ripping"].includes(job.state));
+}
+
 function discStatusText(data) {
   const disc = data.disc;
+  const ripping = disc.state === "ready" && ripInProgress(data);
+  if (ripping) return `Ripping ${ripping.title}. Follow it below; the disc ejects when it's done.`;
   if (!data.enabled) return "Disc ripping is off. Turn it on under Disc ripping.";
   if (disc.state === "empty") return "No disc in the drive. Put one in and it's read automatically.";
   if (disc.state === "reading") return "Reading the disc. Blu-rays take a minute or two.";
@@ -1587,8 +1594,10 @@ async function loadDiscs() {
     dot.className = "nav-status" + (disc.state === "ready" ? " vpn-waiting"
       : ["error", "unavailable", "no-drive"].includes(disc.state) ? " vpn-warning" : "");
 
-    document.querySelector("#disc-panel").hidden = disc.state !== "ready";
-    document.querySelector("#disc-reread").hidden = disc.state === "watching";
+    const busy = Boolean(ripInProgress(data));
+    document.querySelector("#disc-panel").hidden = disc.state !== "ready" || busy;
+    document.querySelector("#disc-reread").hidden = disc.state === "watching" || busy;
+    document.querySelector("#disc-eject").hidden = busy;
     const note = document.querySelector("#disc-note");
     const sig = [disc.state, disc.label, disc.titles.length].join("|");
     if (disc.state === "ready" && sig !== discSignature) {

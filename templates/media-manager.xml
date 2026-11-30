@@ -24,6 +24,9 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.17.2 (2026-11-30)
+- Discs: while a disc is being ripped, the title list, Read again and Eject are hidden; the page shows just the rip's progress.
+
 ### 1.17.1 (2026-11-30)
 - Reporting on MakeMKV's automatic ripper also reads log lines whose service name is padded with spaces, as the container sometimes writes them.
 
