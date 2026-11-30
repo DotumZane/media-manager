@@ -60,6 +60,7 @@ def default_settings():
         "import_retry_seconds": os.getenv("IMPORT_RETRY_SECONDS", "300"),
         "vpn_enabled": False,
         "vpn_check_container": "",
+        "vpn_home_ip_source": "",
         "vpn_shutdown_containers": [],
         "vpn_check_interval": "5",
         "vpn_failure_threshold": "3",
@@ -120,11 +121,16 @@ def normalize_settings(raw):
         raise ValueError("Ready-to-watch notifications on/off must be true or false.")
     if not isinstance(settings["vpn_auto_restart"], bool):
         raise ValueError("Auto-restart must be true or false.")
-    for field in ("vpn_check_container",):
+    for field in ("vpn_check_container", "vpn_home_ip_source"):
         value = settings[field]
         if not isinstance(value, str):
             raise ValueError(f"{field.replace('_', ' ').capitalize()} must be text.")
         settings[field] = value.strip()
+    source = settings["vpn_home_ip_source"]
+    if source and source != HOME_IP_HELPER and (
+        len(source) > 128 or any(c not in CONTAINER_NAME_CHARS for c in source)
+    ):
+        raise ValueError("The container chosen for the home IP lookup has an invalid name.")
     shutdown_containers = settings["vpn_shutdown_containers"]
     if not isinstance(shutdown_containers, list) or len(shutdown_containers) > 50:
         raise ValueError("Choose no more than 50 containers for VPN Guard to stop.")
@@ -133,7 +139,7 @@ def normalize_settings(raw):
         if not isinstance(name, str):
             raise ValueError("VPN Guard container names must be text.")
         name = name.strip()
-        if not name or len(name) > 128 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-" for c in name):
+        if not name or len(name) > 128 or any(c not in CONTAINER_NAME_CHARS for c in name):
             raise ValueError("A selected VPN Guard container name is invalid.")
         if name not in normalized_containers:
             normalized_containers.append(name)
@@ -429,6 +435,7 @@ VPN_STATUS = {
     "restart_at": "",
     "restart_attempts": 0,
     "next_restart_try": 0,
+    "home_ip_via": "",
 }
 
 # After the VPN is back, apps are started one at a time and checked; any that
@@ -501,6 +508,7 @@ def docker_container_records():
             "running": str(item.get("State", "unknown")) == "running",
             "state": str(item.get("State", "unknown")),
             "status": str(item.get("Status", ""))[:100],
+            "network": str((item.get("HostConfig") or {}).get("NetworkMode", ""))[:100],
         })
     return sorted(result, key=lambda item: item["name"].lower())
 
@@ -525,6 +533,8 @@ def docker_stdout(output):
 
 DEFAULT_IMAGE = "ghcr.io/dotumzane/media-manager:latest"
 HELPER_PREFIX = "media-manager-ipcheck-"
+HOME_IP_HELPER = "__helper__"
+CONTAINER_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 HOME_IP_REFRESH_SECONDS = 5 * 60
 HOME_IP_MAX_AGE_SECONDS = 60 * 60
 HOME_IP_LOCK = threading.Lock()
@@ -603,13 +613,53 @@ def own_image():
         return DEFAULT_IMAGE
 
 
+HOME_IP_VIA = {"name": ""}
+
+
+def host_network_containers(preferred=""):
+    """Running containers on Unraid's host network, which use the home connection."""
+    found = [item for item in docker_container_records() if item["running"] and item["network"] == "host"]
+    found.sort(key=lambda item: (item["name"] != preferred, item["name"].lower()))
+    return found
+
+
 def host_public_ip():
     """Look up the public IP of the Unraid host's own connection.
 
     Media Manager may sit on a network that is routed through the VPN, so its
-    own public IP is not a reliable "home" reference. Run a short-lived
-    helper from Media Manager's image on the host network instead.
+    own public IP is not a reliable "home" reference. Ask a container that is
+    already running on the host network (Plex, say) first, since that creates
+    nothing. Only if there's none, or none can do it, run a short-lived helper.
     """
+    with CONFIG_LOCK:
+        source = CONFIG.get("vpn_home_ip_source", "")
+    if source != HOME_IP_HELPER:
+        try:
+            candidates = host_network_containers(HOME_IP_VIA["name"])
+        except Exception:
+            candidates = []
+        if source:
+            candidates = [item for item in candidates if item["name"] == source]
+        for item in candidates:
+            try:
+                value = container_public_ip(item["id"])
+            except Exception:
+                continue  # no curl or wget in that one; try the next
+            if HOME_IP_VIA["name"] != item["name"]:
+                log(f"VPN GUARD: Looking up the home IP through {item['name']}.")
+                HOME_IP_VIA["name"] = item["name"]
+            return value
+        if source:
+            log(f"VPN GUARD: {source} couldn't look up the home IP (is it running on the host network?). "
+                "Using a temporary helper container instead.")
+    if HOME_IP_VIA["name"] != HOME_IP_HELPER:
+        log("VPN GUARD: Looking up the home IP with a temporary helper container.")
+        HOME_IP_VIA["name"] = HOME_IP_HELPER
+    return helper_public_ip()
+
+
+def helper_public_ip():
+    """Run a short-lived helper from Media Manager's image on the host network."""
     code = (
         "import urllib.request as u;"
         "r=u.Request('https://api.ipify.org',headers={'User-Agent':'MediaManager-VPNGuard/1.0'});"
@@ -658,6 +708,8 @@ def home_ip():
         if HOME_IP["value"] and value != HOME_IP["value"]:
             log("VPN GUARD: Home internet IP changed.")
         HOME_IP.update(value=value, checked=now)
+        via = HOME_IP_VIA["name"]
+        set_vpn_status(home_ip_via="a temporary helper" if via == HOME_IP_HELPER else via)
         return value
 
 
@@ -863,7 +915,8 @@ def container_public_ip(container_id):
     encoded_id = quote(container_id, safe="")
     command = [
         "sh", "-c",
-        "curl -fsS --max-time 5 https://api.ipify.org",
+        "curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null"
+        " || wget -qO- -T 5 https://api.ipify.org",
     ]
     create = docker_request(
         "POST",
@@ -882,7 +935,7 @@ def container_public_ip(container_id):
     exit_code = json.loads(exit_info.decode("utf-8")).get("ExitCode")
     value = docker_stdout(output)
     if exit_code != 0 or not value:
-        raise RuntimeError("The selected container could not check its public IP. Confirm it is running and has curl installed.")
+        raise RuntimeError("The selected container could not check its public IP. Confirm it is running and has curl or wget installed.")
     return str(ipaddress.ip_address(value))
 
 

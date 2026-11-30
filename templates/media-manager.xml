@@ -24,7 +24,8 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
-### 1.14.4 (2026-11-30)
+### 1.15.0 (2026-11-30)
+- VPN Guard looks up your home IP through a container that already runs on Unraid's host network, such as Plex, so no helper containers are created. Choose one yourself under "Look up the home IP through", or keep Automatic. Without one, it falls back to the short-lived helper.
 - Helper containers whose creation timed out (when Docker is busy, for example while pulling an image) are deleted by name right away instead of staying in the Docker list.
 
 ### 1.14.3 (2026-11-30)

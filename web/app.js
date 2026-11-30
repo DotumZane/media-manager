@@ -8,6 +8,8 @@ let activityView = "history";
 let vpnContainers = [];
 let vpnConfigContainers = [];
 let vpnConfigCheckContainer = "";
+let vpnConfigHomeSource = "";
+const HOME_IP_HELPER = "__helper__";
 let vpnRefreshTimer = null;
 let downloadsTimer = null;
 let activityOffset = 0;
@@ -18,7 +20,7 @@ const settingNames = [
   "input_path", "quarantine_path", "clamav_host", "clamav_port",
   "clamav_scan_root", "clamav_timeout", "radarr_url", "radarr_api_key", "radarr_import_root",
   "sonarr_url", "sonarr_api_key", "sonarr_import_root", "scan_interval",
-  "settle_seconds", "import_retry_seconds", "min_free_gb", "vpn_check_container",
+  "settle_seconds", "import_retry_seconds", "min_free_gb", "vpn_check_container", "vpn_home_ip_source",
   "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
   "notify_after_minutes", "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
   "plex_url", "plex_token", "prowlarr_url", "prowlarr_api_key", "pulsarr_url", "pulsarr_api_key",
@@ -426,6 +428,8 @@ function renderVpnStatus(status = {}) {
   document.querySelector("#vpn-state-message").textContent = status.last_message || "VPN Guard is turned off.";
   document.querySelector("#vpn-last-check").textContent = status.last_check ? formattedDate(status.last_check) : "Not checked";
   document.querySelector("#vpn-manager-ip").textContent = status.check_ip || "—";
+  document.querySelector("#vpn-home-ip-label").textContent =
+    status.home_ip_via ? "Home IP (via " + status.home_ip_via + ")" : "Home IP (Unraid)";
   document.querySelector("#vpn-container-ip").textContent = status.container_ip || "—";
   document.querySelector("#vpn-failure-count").textContent = String(status.consecutive_failures || 0);
   const indicator = document.querySelector("#vpn-nav-status");
@@ -443,6 +447,27 @@ function updateCheckTargetNote() {
   const self = form.elements.vpn_check_container.value === SELF_CHECK;
   document.querySelector("#vpn-check-note-container").hidden = self;
   document.querySelector("#vpn-check-note-self").hidden = !self;
+}
+
+function renderHomeSource() {
+  const select = document.querySelector("#vpn-home-ip-source");
+  const current = select.dataset.ready ? select.value : vpnConfigHomeSource;
+  select.replaceChildren();
+  const add = (value, text) => {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = text;
+    select.append(option);
+  };
+  add("", "Automatic (recommended)");
+  const hosts = vpnContainers.filter((item) => item.network === "host");
+  for (const item of hosts) add(item.name, item.name + (item.running ? " · host network" : " · stopped"));
+  if (current && current !== HOME_IP_HELPER && !hosts.some((item) => item.name === current)) {
+    add(current, current + " (not on the host network)");
+  }
+  add(HOME_IP_HELPER, "A temporary helper container");
+  select.value = current;
+  select.dataset.ready = "true";
 }
 
 function renderVpnContainers(containers) {
@@ -478,6 +503,7 @@ function renderVpnContainers(containers) {
   }
   monitorSelect.value = currentMonitor;
   updateCheckTargetNote();
+  renderHomeSource();
 
   const list = document.querySelector("#vpn-shutdown-list");
   list.replaceChildren();
@@ -724,6 +750,9 @@ function fillSettings(settings) {
   form.elements.notify_enabled.checked = Boolean(settings.notify_enabled);
   form.elements.notify_ready.checked = settings.notify_ready !== false;
   vpnConfigCheckContainer = settings.vpn_check_container || "";
+  vpnConfigHomeSource = settings.vpn_home_ip_source || "";
+  delete document.querySelector("#vpn-home-ip-source").dataset.ready;
+  renderHomeSource();
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
   for (const [service, field, labels] of SECRETS) setKeyState(service, settings[field + "_set"], labels);
   arrangeSidebar(settings);

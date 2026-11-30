@@ -430,10 +430,87 @@ class LeftoverHelperTests(unittest.TestCase):
         self.mm.own_image = lambda: "image"
         with self.assertRaises(TimeoutError):
             self.mm.host_public_ip()
-        name = self.calls[0][1].split("name=")[1]
+        name = next(c[1] for c in self.calls if c[1].startswith("/containers/create")).split("name=")[1]
         self.assertTrue(name.startswith("media-manager-ipcheck-"))
         self.assertEqual([c for c in self.calls if c[0] == "DELETE"],
                          [("DELETE", f"/containers/{name}?force=1")] * 3, "keeps trying until it's gone")
+
+
+class HomeIPThroughHostContainerTests(unittest.TestCase):
+    """The home IP is looked up through a container already on the host network."""
+
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        self.containers = [
+            {"Id": "plex", "Names": ["/Plex-Media-Server"], "Image": "plexinc/pms-docker", "Labels": {},
+             "State": "running", "Status": "", "HostConfig": {"NetworkMode": "host"}},
+            {"Id": "qbit", "Names": ["/qbittorrent"], "Image": "q", "Labels": {},
+             "State": "running", "Status": "", "HostConfig": {"NetworkMode": "eth3"}},
+        ]
+        self.exec_fails = set()
+        self.execs, self.created = [], []
+        self.mm.docker_request = self.docker
+        self.mm.own_image = lambda: "image"
+        self.mm.helper_public_ip = lambda: self.created.append(1) or HOME_IP
+
+    def docker(self, method, path, payload=None, timeout=5, ok_statuses=()):
+        if path.startswith("/containers/json"):
+            return json.dumps(self.containers).encode()
+        if path.endswith("/exec"):
+            cid = path.split("/")[2]
+            self.execs.append(cid)
+            return json.dumps({"Id": "x-" + cid}).encode()
+        if path.startswith("/exec/") and path.endswith("/start"):
+            text = (HOME_IP + "\n").encode()
+            return bytes([1, 0, 0, 0]) + len(text).to_bytes(4, "big") + text
+        if path.startswith("/exec/") and path.endswith("/json"):
+            cid = path.split("/")[2][2:]
+            return json.dumps({"ExitCode": 1 if cid in self.exec_fails else 0}).encode()
+        return b""
+
+    def test_uses_plex_and_creates_nothing(self):
+        self.assertEqual(self.mm.home_ip(), HOME_IP)
+        self.assertEqual(self.execs, ["plex"], "only host-network containers are asked")
+        self.assertEqual(self.created, [])
+        self.assertEqual(self.mm.read_vpn_status()["home_ip_via"], "Plex-Media-Server")
+
+    def test_skips_one_without_curl_and_tries_the_next(self):
+        self.containers.append({"Id": "ha", "Names": ["/HomeAssistant"], "Image": "ha", "Labels": {},
+                                "State": "running", "Status": "", "HostConfig": {"NetworkMode": "host"}})
+        self.exec_fails.add("ha")
+        self.mm.home_ip()
+        self.assertEqual(self.execs, ["ha", "plex"])
+        self.assertEqual(self.created, [])
+
+    def test_no_host_network_container_falls_back_to_helper(self):
+        self.containers = self.containers[1:]
+        self.assertEqual(self.mm.home_ip(), HOME_IP)
+        self.assertEqual(self.created, [1])
+        self.assertEqual(self.mm.read_vpn_status()["home_ip_via"], "a temporary helper")
+
+    def test_stopped_container_is_not_used(self):
+        self.containers[0]["State"] = "exited"
+        self.mm.home_ip()
+        self.assertEqual((self.execs, self.created), ([], [1]))
+
+    def test_chosen_container_and_forced_helper(self):
+        configure(self.mm, vpn_home_ip_source="Plex-Media-Server")
+        self.mm.home_ip()
+        self.assertEqual(self.execs, ["plex"])
+        configure(self.mm, vpn_home_ip_source=self.mm.HOME_IP_HELPER)
+        self.clock.now += 301
+        self.mm.home_ip()
+        self.assertEqual((self.execs, self.created), (["plex"], [1]))
+
+    def test_chosen_container_missing_falls_back_to_helper(self):
+        configure(self.mm, vpn_home_ip_source="Gone")
+        self.mm.home_ip()
+        self.assertEqual((self.execs, self.created), ([], [1]))
+
+    def test_setting_is_validated(self):
+        with self.assertRaises(ValueError):
+            self.mm.normalize_settings(dict(self.mm.CONFIG, vpn_home_ip_source="bad name!"))
 
 
 if __name__ == "__main__":

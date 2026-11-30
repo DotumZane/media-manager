@@ -366,7 +366,11 @@ Without auto-restart, a stop lasts until you start the apps yourself and click *
 
 Turn on **Enable VPN Guard**, click **Save changes**, then **Check now**. You should see your home IP and the checked IP, which should be different, and the status **Protected**.
 
-To find your home IP, VPN Guard runs a helper container for about a second every 5 minutes, named `media-manager-ipcheck-…`. You may spot it briefly in the Docker tab; it removes itself.
+To compare, VPN Guard needs your home IP, which it looks up every 5 minutes. **Look up the home IP through** decides how:
+
+- **Automatic** (the default) asks a container that already runs on Unraid's **host** network, such as Plex, to look it up. Nothing new is created. The VPN Guard status shows which container it used.
+- You can pick a specific host-network container instead. It needs `curl` or `wget`.
+- If there's no such container, or **A temporary helper container** is chosen, VPN Guard runs a helper from its own image for about a second, named `media-manager-ipcheck-…`. It removes itself, and any left behind when Docker is slow are cleaned up automatically.
 
 ## Notifications and health
 

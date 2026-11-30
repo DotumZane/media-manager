@@ -314,7 +314,7 @@
                   </div>
                   <div class="vpn-status-details">
                     <div><span>Last check</span><strong id="vpn-last-check">Not checked</strong></div>
-                    <div><span>Home IP (Unraid)</span><strong id="vpn-manager-ip">—</strong></div>
+                    <div><span id="vpn-home-ip-label">Home IP (Unraid)</span><strong id="vpn-manager-ip">—</strong></div>
                     <div><span>Checked container IP</span><strong id="vpn-container-ip">—</strong></div>
                     <div><span>Failed checks</span><strong id="vpn-failure-count">0</strong></div>
                   </div>
@@ -371,6 +371,13 @@
                     <span>Failures before stopping</span>
                     <div class="input-suffix"><input name="vpn_failure_threshold" type="number" min="1" max="10" required /><span>checks</span></div>
                     <small>Three checks helps avoid a shutdown from one brief lookup failure.</small>
+                  </label>
+                  <label class="field">
+                    <span>Look up the home IP through</span>
+                    <select name="vpn_home_ip_source" id="vpn-home-ip-source">
+                      <option value="">Automatic (recommended)</option>
+                    </select>
+                    <small>To compare, Media Manager needs your home internet IP. Automatic asks a container that already runs on Unraid's host network, such as Plex, so nothing new is created. If there isn't one, it briefly runs a small helper container instead. The container needs curl or wget.</small>
                   </label>
                   <div class="field">
                     <span>Containers to stop</span>
