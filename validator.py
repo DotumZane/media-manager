@@ -36,6 +36,7 @@ LOGIN_LOCK = threading.Lock()
 LOGIN_FAILURES = {}
 
 CONTAINER_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+DISC_AUTO_MODES = ("off", "media_manager", "makemkv")
 DISC_ENCODERS = ("nvenc_h265", "nvenc_h265_10bit", "nvenc_h264", "x265", "x265_10bit", "x264")
 
 
@@ -106,6 +107,7 @@ def default_settings():
         "disc_keep_rips": False,
         "disc_eject": True,
         "disc_use_discdb": True,
+        "disc_auto": "off",
     }
 
 
@@ -147,6 +149,8 @@ def normalize_settings(raw):
             raise ValueError("A disc ripping container name is invalid.")
     if settings["disc_encoder"] not in DISC_ENCODERS:
         raise ValueError("Choose one of the listed encoders.")
+    if settings["disc_auto"] not in DISC_AUTO_MODES:
+        raise ValueError("Choose one of the automatic ripping options.")
     for field in ("vpn_check_container", "vpn_home_ip_source"):
         value = settings[field]
         if not isinstance(value, str):
@@ -5601,6 +5605,8 @@ def read_disc(settings, tools, drive):
         log(f"DISCS: Read {drive['label'] or 'a disc'}: {len(titles)} title(s).")
         if look_alikes and suggestions and settings["disc_use_discdb"]:
             match_discdb(suggestions[0]["key"])
+        if settings["disc_auto"] == "media_manager":
+            auto_rip(settings, drive["label"])
     except Exception as exc:
         set_disc(state="error", message=f"Couldn't read the disc: {exc}")
 
@@ -5624,6 +5630,45 @@ def match_discdb(key):
     else:
         set_disc(discdb="TheDiscDB doesn't list this edition of the disc. Choose the title yourself, "
                         "for example from the MakeMKV forum's list for this release.")
+
+
+def plain_words(text):
+    words = re.sub(r"[^a-z0-9]+", " ", str(text).lower()).split()
+    return " ".join(words[1:] if words[:1] == ["the"] else words)
+
+
+def sure_about(disc):
+    """(match key, reason): rip without asking only when both the title and the movie are clear."""
+    if disc["kind"] != "movie":
+        return None, "TV discs need the season and first episode from you."
+    if len(disc["pick"]) != 1:
+        return None, ("It hides the movie among look-alike titles; choose the right one."
+                      if disc["look_alikes"] else "It isn't clear which title is the movie.")
+    suggestions = [s for s in disc["suggestions"] if s["kind"] == "movie"]
+    if not suggestions:
+        return None, "Radarr didn't find a match for the disc's name."
+    wanted = plain_words(disc.get("search", ""))
+    same = [s for s in suggestions if plain_words(s["title"]) == wanted]
+    if len(same) != 1:
+        return None, (f"More than one movie is called {same[0]['title']}; choose the right year." if same
+                      else f"The disc's name ({disc['label']}) doesn't clearly match a movie in Radarr.")
+    return same[0]["key"], ""
+
+
+def auto_rip(settings, label):
+    with DISC_LOCK:
+        disc = {key: DISC.get(key) for key in ("kind", "pick", "look_alikes", "suggestions", "search", "label")}
+    key, reason = sure_about(disc)
+    if key:
+        try:
+            start_disc_rip(settings, {"match": key, "titles": disc["pick"]})
+            log(f"DISCS: Ripping {label} automatically.")
+            return
+        except Exception as exc:
+            reason = str(exc)
+    set_disc(message=f"Not ripped automatically: {reason}")
+    log(f"DISCS: {label or 'The disc'} needs you: {reason}")
+    notify("Disc needs you", f"{label or 'The disc in the drive'}: {reason} Open the Discs page to choose.", "normal")
 
 
 def watch_drive(settings):
@@ -5661,12 +5706,155 @@ def watch_drive(settings):
     thread.start()
 
 
+TOOL_WATCH = {"makemkv": {"since": 0.0, "entry": None, "label": "", "last": ""},
+              "handbrake": {"since": 0.0, "entry": None, "last": ""}}
+WATCHED = []          # what MakeMKV's and HandBrake's own automatic modes are doing
+WATCH_STARTED = time.time()
+SERVICE_PREFIX = re.compile(r"^\[(?!makemkvcon\])[\w.-]+\]\s+")
+
+
+def docker_time(text):
+    """'2026-11-30T13:54:12.123456789Z' -> seconds."""
+    try:
+        base, _, fraction = text.rstrip("Z").partition(".")
+        stamp = datetime.strptime(base, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+        return stamp + (float("0." + fraction[:6]) if fraction else 0.0)
+    except ValueError:
+        return 0.0
+
+
+def container_log_lines(container, since):
+    """New log lines as (time, text), oldest first."""
+    query = "stdout=1&stderr=1&timestamps=1&" + (f"since={int(since)}" if since else "tail=3000")
+    raw = docker_request("GET", f"/containers/{quote(container, safe='')}/logs?{query}", timeout=20,
+                         max_bytes=8 * 1024 * 1024)
+    text = bytearray()
+    cursor = 0
+    if raw[:1] in (b"\x01", b"\x02") and len(raw) >= 8:
+        while cursor + 8 <= len(raw):
+            size = int.from_bytes(raw[cursor + 4:cursor + 8], "big")
+            text.extend(raw[cursor + 8:cursor + 8 + size])
+            cursor += 8 + size
+    else:
+        text.extend(raw)
+    lines = []
+    for line in text.decode("utf-8", "replace").splitlines():
+        stamp, _, message = line.partition(" ")
+        when = docker_time(stamp)
+        if when > since:
+            lines.append((when, SERVICE_PREFIX.sub("", message.strip())))
+    return lines
+
+
+def watched_entry(kind, title, when):
+    entry = {"id": secrets.token_hex(4), "watched": True, "kind": kind, "title": title, "year": "", "label": "",
+             "state": "ripping" if kind == "rip" else "encoding", "progress": 0.0, "eta": 0, "message": "Starting…",
+             "created": when, "updated": when}
+    with DISC_LOCK:
+        WATCHED.append(entry)
+        del WATCHED[:-20]
+    return entry
+
+
+def watched_finish(entry, ok, message, when, tell):
+    entry.update(state="done" if ok else "failed", message=message, updated=when, eta=0,
+                 progress=100.0 if ok else entry["progress"])
+    if tell and when >= WATCH_STARTED:
+        what = "rip" if entry["kind"] == "rip" else "encode"
+        notify(f"{'MakeMKV' if what == 'rip' else 'HandBrake'} {what} {'finished' if ok else 'failed'}",
+               f"{entry['title']}: {message}", "normal" if ok else "warning")
+        log(("DISCS: " if ok else "ERROR DISCS: ") + f"{entry['title']}: {message}")
+
+
+def follow_makemkv(lines):
+    watch = TOOL_WATCH["makemkv"]
+    for when, line in lines:
+        entry = watch["entry"]
+        found = re.match(r"Disc detected in drive \d+ \(([^)]*)\): (.*)\.$", line)
+        if found:
+            watch["label"] = found.group(2)
+        elif line.startswith("Not backing up disc: Service first run"):
+            done = watched_entry("rip", watch["label"] or "Disc", when)
+            done.update(state="skipped", message="MakeMKV's auto ripper just started, so it skips the disc already in the "
+                                                 "drive. Eject it and put it back in to rip it.")
+        elif line == "Starting disc rip...":
+            watch["entry"] = watched_entry("rip", watch["label"] or "Disc", when)
+            watch["entry"]["label"] = watch["label"]
+            watch["last"] = ""
+        elif entry and line.startswith("[makemkvcon] "):
+            message = line[len("[makemkvcon] "):]
+            progress = re.match(r"Current progress - \d+%, Total progress - (\d+)%", message)
+            if progress:
+                entry.update(progress=float(progress.group(1)), updated=when)
+            elif message.startswith(("Current action: ", "Current operation: ")):
+                entry.update(message=message.split(": ", 1)[1], updated=when)
+            else:
+                watch["last"] = message
+        elif entry and line == "Disc rip terminated successfully.":
+            watched_finish(entry, True, f"Ripped to the MakeMKV output folder ({watch['label'] or 'disc label'}).", when, True)
+            watch["entry"] = None
+        elif entry and line == "Disc rip terminated with failure.":
+            watched_finish(entry, False, watch["last"] or "MakeMKV stopped with an error.", when, True)
+            watch["entry"] = None
+        elif line.startswith("ERROR: Failed to eject"):
+            target = entry or (WATCHED[-1] if WATCHED else None)
+            if target:
+                target["message"] = (target["message"] + " Couldn't eject the disc.").strip()
+
+
+def follow_handbrake(lines):
+    watch = TOOL_WATCH["handbrake"]
+    for when, line in lines:
+        entry = watch["entry"]
+        found = re.match(r"Starting conversion of '(.*)' \([0-9a-f]+\) using preset '(.*)'\.\.\.$", line)
+        if found:
+            watch["entry"] = watched_entry("encode", Path(found.group(1)).name, when)
+            watch["entry"]["message"] = f"Encoding with {found.group(2)}"
+            watch["last"] = ""
+        elif entry and line.startswith("Encoding ") and " %" in line:
+            progress = handbrake_progress(line.split(": ", 1)[-1])
+            if progress is not None:
+                entry.update(progress=progress, eta=handbrake_eta(line), updated=when)
+        elif entry and line == "Conversion ended successfully.":
+            watched_finish(entry, True, "Encoded to HandBrake's output folder.", when, True)
+            watch["entry"] = None
+        elif entry and line == "Conversion failed.":
+            watched_finish(entry, False, watch["last"] or "HandBrake stopped with an error.", when, True)
+            watch["entry"] = None
+        elif line.startswith("ERROR: "):
+            watch["last"] = line[len("ERROR: "):][:200]
+
+
+def watch_tools(settings):
+    """Follow MakeMKV's (and HandBrake's) own automatic modes through their logs."""
+    try:
+        tools = disc_tools(settings)
+    except Exception as exc:
+        set_disc(state="unavailable", message=str(exc)[:300])
+        return
+    set_disc(state="watching", message="", titles=[], suggestions=[])
+    for name, follow in (("makemkv", follow_makemkv), ("handbrake", follow_handbrake)):
+        if name not in tools:
+            continue
+        watch = TOOL_WATCH[name]
+        try:
+            lines = container_log_lines(tools[name], watch["since"])
+        except Exception as exc:
+            set_disc(message=f"Couldn't read {tools[name]}'s log: {str(exc)[:120]}")
+            continue
+        if lines:
+            watch["since"] = lines[-1][0]
+            follow(lines)
+
+
 def disc_worker():
     last_poll = 0.0
     while True:
         settings = disc_settings()
         try:
-            if settings["discs_enabled"]:
+            if settings["discs_enabled"] and settings["disc_auto"] == "makemkv":
+                watch_tools(settings)
+            elif settings["discs_enabled"]:
                 advance_disc_jobs(settings)
                 if time.time() - last_poll >= DISC_DRIVE_POLL_SECONDS:
                     last_poll = time.time()
@@ -5687,6 +5875,10 @@ def public_disc_state():
         jobs = [{key: job.get(key) for key in ("id", "state", "kind", "title", "year", "label", "progress", "message",
                                               "eta", "created", "updated")} | {"count": len(job["files"])}
                 for job in reversed(DISC_JOBS)]
+        watched = [dict(entry, count=1) for entry in reversed(WATCHED)]
+    jobs = sorted(jobs + watched, key=lambda job: job["created"], reverse=True)
+    with CONFIG_LOCK:
+        disc["auto"] = CONFIG["disc_auto"]
     return {"disc": disc, "jobs": jobs[:20]}
 
 
@@ -5695,6 +5887,8 @@ def start_disc_rip(settings, payload):
         match = DISC_MATCHES.get(str(payload.get("match", "")))
         state = DISC["state"]
         known = {t["index"] for t in DISC["titles"]}
+    if settings["disc_auto"] == "makemkv":
+        raise ValueError("MakeMKV's own automatic ripper is in charge. Change Automatic ripping to rip from here.")
     if state != "ready":
         raise ValueError("Wait until the disc has been read.")
     if not match:

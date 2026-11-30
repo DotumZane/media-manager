@@ -788,6 +788,17 @@
                   <span class="toggle-track" aria-hidden="true"></span>
                   <span><strong>Turn on disc ripping</strong><small>Adds a Discs page that watches the drive. Media Manager runs MakeMKV and HandBrake inside their own containers, so it needs the Docker socket.</small></span>
                 </label>
+                <label class="field disc-auto-field">
+                  <span>Automatic ripping</span>
+                  <select name="disc_auto" id="disc-auto">
+                    <option value="off">Off: I click Rip on the Discs page</option>
+                    <option value="media_manager">Media Manager rips when it's sure</option>
+                    <option value="makemkv">MakeMKV's own automatic ripper; Media Manager reports on it</option>
+                  </select>
+                  <small id="disc-auto-note-off">Media Manager reads each disc and suggests what to rip; nothing starts until you click Rip.</small>
+                  <small id="disc-auto-note-media_manager" hidden>Put a disc in and walk away. Media Manager rips only the movie, ejects, encodes and imports it, when it's sure which title is the movie and which movie it is. If it isn't sure (TV discs, look-alike titles, an unclear disc name), it waits and notifies you.</small>
+                  <small id="disc-auto-note-makemkv" hidden>Turn on MakeMKV's own Automatic Disc Ripper (and Eject) in its container settings. It rips every title on the disc into a folder named after the disc, and nothing is imported for you. If HandBrake's watch folder is set to MakeMKV's output, its conversions are reported too. Media Manager shows progress and errors from both and notifies you when they finish or fail.</small>
+                </label>
                 <div class="field-grid two">
                   <label class="field">
                     <span>MakeMKV container</span>

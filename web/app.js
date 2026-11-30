@@ -27,7 +27,7 @@ const settingNames = [
   "transmission_url", "transmission_username", "transmission_password", "deluge_url", "deluge_password",
   "sabnzbd_url", "sabnzbd_api_key", "nzbget_url", "nzbget_username", "nzbget_password",
   "jellyfin_url", "jellyfin_api_key", "overseerr_url", "overseerr_api_key",
-  "makemkv_container", "handbrake_container", "disc_encoder", "disc_quality",
+  "makemkv_container", "handbrake_container", "disc_encoder", "disc_quality", "disc_auto",
 ];
 const DISC_TOGGLES = ["discs_enabled", "disc_encode", "disc_keep_rips", "disc_eject", "disc_use_discdb"];
 let discConfigContainers = { makemkv_container: "", handbrake_container: "" };
@@ -474,6 +474,13 @@ function updateCheckTargetNote() {
   document.querySelector("#vpn-check-note-self").hidden = !self;
 }
 
+function updateDiscAutoNote() {
+  const mode = form.elements.disc_auto.value || "off";
+  for (const name of ["off", "media_manager", "makemkv"]) {
+    document.querySelector("#disc-auto-note-" + name).hidden = name !== mode;
+  }
+}
+
 function renderDiscContainers() {
   for (const [id, name] of [["#makemkv-container", "makemkv_container"], ["#handbrake-container", "handbrake_container"]]) {
     const select = document.querySelector(id);
@@ -778,6 +785,7 @@ form.addEventListener("input", () => {
 });
 form.addEventListener("change", (event) => {
   updateDirtyState();
+  if (event.target === form.elements.disc_auto) updateDiscAutoNote();
   if (event.target === form.elements.vpn_check_container) {
     updateCheckTargetNote();
     renderVpnContainers(vpnContainers);
@@ -800,6 +808,7 @@ function fillSettings(settings) {
   discConfigContainers = { makemkv_container: settings.makemkv_container || "", handbrake_container: settings.handbrake_container || "" };
   for (const id of ["#makemkv-container", "#handbrake-container"]) delete document.querySelector(id).dataset.ready;
   renderDiscContainers();
+  updateDiscAutoNote();
   delete document.querySelector("#vpn-home-ip-source").dataset.ready;
   renderHomeSource();
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
@@ -1442,6 +1451,9 @@ function discStatusText(data) {
   if (disc.state === "reading") return "Reading the disc. Blu-rays take a minute or two.";
   if (disc.state === "ready") return `${disc.titles.length} titles on the disc.` + (disc.message ? " " + disc.message : "");
   if (disc.state === "off") return "Starting…";
+  if (disc.state === "watching") {
+    return "MakeMKV's own automatic ripper is in charge. Put a disc in; its progress and any errors show below.";
+  }
   return disc.message || "Checking the drive…";
 }
 
@@ -1523,7 +1535,7 @@ function renderDiscTitles(disc) {
 
 function renderDiscJob(job) {
   const active = ["waiting", "ripping", "ripped", "encoding", "encoded"].includes(job.state);
-  const level = { failed: "error", cancelled: "waiting", done: "done" }[job.state] || "working";
+  const level = { failed: "error", cancelled: "waiting", skipped: "waiting", done: "done" }[job.state] || "working";
   const card = document.createElement("article");
   card.className = "download-card level-" + level;
   const head = document.createElement("div");
@@ -1531,8 +1543,9 @@ function renderDiscJob(job) {
   const titles = document.createElement("div");
   titles.className = "download-titles";
   titles.append(createTextElement("strong", "download-title", job.title + (job.year ? ` (${job.year})` : "")));
-  const what = [job.kind === "tv" ? `${job.count} episodes` : "Movie", job.label, formattedDate(new Date(job.created * 1000))]
-    .filter(Boolean).join(" · ");
+  const kind = job.watched ? (job.kind === "rip" ? "MakeMKV auto rip" : "HandBrake auto encode")
+    : job.kind === "tv" ? `${job.count} episodes` : "Movie";
+  const what = [kind, job.label, formattedDate(new Date(job.created * 1000))].filter(Boolean).join(" · ");
   titles.append(createTextElement("small", "download-meta", what));
   if (job.message) titles.append(createTextElement("small", "download-meta disc-job-message", job.message));
   head.append(titles);
@@ -1547,7 +1560,7 @@ function renderDiscJob(job) {
       loadDiscs();
     } catch (error) { showToast(error.message, false); }
   });
-  head.append(button);
+  if (!job.watched) head.append(button);
   card.append(head);
   if (active) {
     const bar = document.createElement("div");
@@ -1575,6 +1588,7 @@ async function loadDiscs() {
       : ["error", "unavailable", "no-drive"].includes(disc.state) ? " vpn-warning" : "");
 
     document.querySelector("#disc-panel").hidden = disc.state !== "ready";
+    document.querySelector("#disc-reread").hidden = disc.state === "watching";
     const note = document.querySelector("#disc-note");
     const sig = [disc.state, disc.label, disc.titles.length].join("|");
     if (disc.state === "ready" && sig !== discSignature) {

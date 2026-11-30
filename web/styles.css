@@ -551,3 +551,4 @@ button { cursor: pointer; }
   .disc-search { flex-wrap: wrap; }
   .disc-tv { grid-template-columns: 1fr 1fr; }
 }
+.disc-auto-field { display: block; margin: 0 0 22px; }

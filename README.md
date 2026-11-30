@@ -395,6 +395,16 @@ Then open **Disc ripping** under Setup, turn it on and save. **Automatic** finds
 
 Some Blu-rays hide the movie among dozens of look-alike titles of the same length. Media Manager then asks [TheDiscDB](https://thediscdb.com), a free community database, which one is real; only the movie's name is sent. If TheDiscDB doesn't know that edition, nothing is ticked and the page asks you to choose, rather than guess.
 
+### Automatic ripping
+
+**Automatic ripping** on the Disc ripping page has three choices:
+
+- **Off** (default): Media Manager reads each disc and suggests what to rip; you click **Rip**.
+- **Media Manager rips when it's sure:** put a disc in and walk away. It rips straight away when it's sure which title is the movie and which movie it is (the disc's name matches one movie in Radarr). Otherwise it waits on the Discs page and sends a "Disc needs you" notification: TV discs, discs with look-alike titles TheDiscDB doesn't know, and names that match more than one movie (Dune 1984 or 2021?).
+- **MakeMKV's own automatic ripper; Media Manager reports on it:** turn on Automatic Disc Ripper (and Eject) in MakeMKV's container settings instead. MakeMKV then rips **every** title on the disc into a folder named after the disc, and nothing is imported for you. Media Manager follows MakeMKV's log, and HandBrake's if its watch folder picks up the rips, and shows the progress and any errors on the Discs page, with a notification when each rip or encode finishes or fails. Discs with look-alike titles can fill a drive this way (around 12 TB for some Lionsgate Blu-rays), so set MakeMKV's minimum title length, or use one of the other choices for those.
+
+### Encoding
+
 Encoding keeps every audio track untouched, every subtitle and the chapters. 4K discs always use 10-bit H.265 to keep HDR. Files are named like `Klaus (2019) Bluray-1080p.mkv` or `The Office - S02E07 Bluray-1080p.mkv`, so Radarr and Sonarr recognise them.
 
 If a rip or encode fails, the job shows why and you get a notification. Rips and encodes run inside their containers, so they carry on if Media Manager restarts.

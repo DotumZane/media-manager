@@ -380,6 +380,131 @@ class RipEncodeTests(DiscTestCase):
             self.start()
 
 
+class AutoRipTests(DiscTestCase):
+    def setUp(self):
+        super().setUp()
+        configure(self.mm, **dict(self.mm.CONFIG, disc_auto="media_manager"))
+
+    def test_sure_disc_rips_by_itself(self):
+        self.read()
+        self.assertEqual(len(self.mm.DISC_JOBS), 1)
+        self.assertEqual((self.job()["title"], [f["title"] for f in self.job()["files"]]), ("Klaus", [0]))
+        self.assertIn("DISCS: Ripping KLAUS automatically.", self.mm.LOGGED)
+
+    def test_look_alike_disc_waits_and_tells_you(self):
+        self.docker.titles, self.docker.label = DECOY_DISC, "JOHN_WICK_3_PARABELLUM"
+        self.mm.discdb_get = lambda url: "[]"
+        self.read()
+        self.assertEqual(self.mm.DISC_JOBS, [])
+        self.assertEqual(self.notes, ["Disc needs you"])
+        self.assertIn("look-alike", self.mm.DISC["message"])
+
+    def test_tv_and_unclear_names_wait(self):
+        disc = {"kind": "tv", "pick": [1], "look_alikes": 0, "suggestions": [], "search": "x", "label": "X"}
+        self.assertIsNone(self.mm.sure_about(disc)[0])
+        movie = dict(disc, kind="movie", search="dune", suggestions=[
+            {"key": "a", "kind": "movie", "title": "Dune", "year": 1984},
+            {"key": "b", "kind": "movie", "title": "Dune", "year": 2021}])
+        key, reason = self.mm.sure_about(movie)
+        self.assertIsNone(key)
+        self.assertIn("choose the right year", reason)
+        self.assertEqual(self.mm.sure_about(dict(movie, suggestions=movie["suggestions"][1:]))[0], "b")
+        self.assertIsNone(self.mm.sure_about(dict(movie, search="dune part two", suggestions=movie["suggestions"][1:]))[0])
+
+
+def frames(lines):
+    data = b""
+    for line in lines:
+        body = (line + "\n").encode()
+        data += bytes([1, 0, 0, 0]) + len(body).to_bytes(4, "big") + body
+    return data
+
+
+class WatchToolsTests(DiscTestCase):
+    def setUp(self):
+        super().setUp()
+        configure(self.mm, **dict(self.mm.CONFIG, disc_auto="makemkv"))
+        self.mm.WATCH_STARTED = 0
+        self.logs = {"MakeMKV": [], "HandBrake-for-Nvidia": []}
+        original = self.docker.request
+
+        def request(method, path, *args, **kwargs):
+            if "/logs?" in path:
+                name = path.split("/")[2]
+                return frames(self.logs[name])
+            return original(method, path, *args, **kwargs)
+        self.mm.docker_request = request
+        self.t = 0
+
+    def say(self, name, *lines):
+        for line in lines:
+            self.t += 1
+            self.logs[name].append(f"2026-11-30T14:00:{self.t:02d}.5Z {line}")
+
+    def watched(self):
+        return self.mm.public_disc_state()["jobs"]
+
+    def test_makemkv_rip_progress_and_success(self):
+        self.say("MakeMKV", "[autodiscripper] Disc detected in drive 0 (/dev/sr0): KLAUS.",
+                 "[autodiscripper] Starting disc rip...",
+                 "[autodiscripper] [makemkvcon] Current operation: Saving to MKV file",
+                 "[autodiscripper] [makemkvcon] Current progress - 80%, Total progress - 41%")
+        self.mm.watch_tools(self.settings())
+        job = self.watched()[0]
+        self.assertEqual((job["title"], job["state"], job["progress"], job["message"]),
+                         ("KLAUS", "ripping", 41.0, "Saving to MKV file"))
+        self.assertEqual(self.mm.DISC["state"], "watching")
+        self.say("MakeMKV", "[autodiscripper] Disc rip terminated successfully.", "[autodiscripper] Disc ejected.")
+        self.mm.watch_tools(self.settings())
+        self.assertEqual(self.watched()[0]["state"], "done")
+        self.assertEqual(len(self.watched()), 1, "old lines aren't read twice")
+        self.assertEqual(self.notes, ["MakeMKV rip finished"])
+
+    def test_makemkv_failure_shows_its_message(self):
+        self.say("MakeMKV", "Disc detected in drive 0 (/dev/sr0): KLAUS.", "Starting disc rip...",
+                 "[makemkvcon] Failed to save title 0 to file /output/KLAUS/title_t00.mkv",
+                 "Disc rip terminated with failure.")
+        self.mm.watch_tools(self.settings())
+        job = self.watched()[0]
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("Failed to save title 0", job["message"])
+        self.assertEqual(self.notes, ["MakeMKV rip failed"])
+
+    def test_first_run_skip_is_explained(self):
+        self.say("MakeMKV", "Disc detected in drive 0 (/dev/sr0): KLAUS.",
+                 "Not backing up disc: Service first run. Eject and re-insert the disc to rip it.")
+        self.mm.watch_tools(self.settings())
+        self.assertEqual(self.watched()[0]["state"], "skipped")
+        self.assertIn("Eject it and put it back in", self.watched()[0]["message"])
+
+    def test_handbrake_conversion(self):
+        self.say("HandBrake-for-Nvidia",
+                 "[autovideoconverter] Starting conversion of '/watch/KLAUS/title_t00.mkv' (4f2a) using preset 'Hardware/H.265 NVENC 1080p'...",
+                 "[autovideoconverter] Encoding /watch/KLAUS/title_t00.mkv: Encoding: task 1 of 1, 37.50 % (120.1 fps, avg 118.0 fps, ETA 00h12m30s)")
+        self.mm.watch_tools(self.settings())
+        job = self.watched()[0]
+        self.assertEqual((job["title"], job["state"], job["progress"], job["eta"]), ("title_t00.mkv", "encoding", 37.5, 750))
+        self.say("HandBrake-for-Nvidia", "[autovideoconverter] ERROR: Destination file '/output/title_t00.mkv' already exists.",
+                 "[autovideoconverter] Conversion failed.")
+        self.mm.watch_tools(self.settings())
+        self.assertEqual(self.watched()[0]["state"], "failed")
+        self.assertIn("already exists", self.watched()[0]["message"])
+
+    def test_media_manager_does_not_rip_or_read_while_makemkv_is_in_charge(self):
+        self.mm.DISC_MATCHES["k"] = {"kind": "movie", "record": {"title": "Klaus", "year": 2019}}
+        with self.assertRaises(ValueError):
+            self.mm.start_disc_rip(self.settings(), {"match": "k", "titles": [0]})
+        self.mm.watch_tools(self.settings())
+        self.assertFalse(any("info disc:" in " ".join(p["Cmd"]) for _, p in self.docker.execs.values()))
+
+    def test_old_events_are_not_notified_after_a_restart(self):
+        self.mm.WATCH_STARTED = 10 ** 10
+        self.say("MakeMKV", "Starting disc rip...", "Disc rip terminated successfully.")
+        self.mm.watch_tools(self.settings())
+        self.assertEqual(self.notes, [])
+        self.assertEqual(self.watched()[0]["state"], "done")
+
+
 class SettingsAndPathsTests(unittest.TestCase):
     def setUp(self):
         self.mm = load_validator(self)
@@ -388,7 +513,7 @@ class SettingsAndPathsTests(unittest.TestCase):
         self.assertEqual((self.mm.CONFIG["discs_enabled"], self.mm.CONFIG["disc_encoder"], self.mm.CONFIG["disc_quality"]),
                          (False, "nvenc_h265", 22))
         for bad in ({"disc_encoder": "magic"}, {"disc_quality": 60}, {"makemkv_container": "bad name"},
-                    {"disc_encode": "yes"}):
+                    {"disc_encode": "yes"}, {"disc_auto": "always"}):
             with self.assertRaises(ValueError):
                 self.mm.normalize_settings(dict(self.mm.CONFIG, **bad))
 
