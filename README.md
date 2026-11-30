@@ -407,7 +407,7 @@ Some Blu-rays hide the movie among dozens of look-alike titles of the same lengt
 
 Encoding keeps every audio track untouched, every subtitle and the chapters. 4K discs always use 10-bit H.265 to keep HDR. Files are named like `Klaus (2019) Bluray-1080p.mkv` or `The Office - S02E07 Bluray-1080p.mkv`, so Radarr and Sonarr recognise them.
 
-If a rip or encode fails, the job shows why and you get a notification. Rips and encodes run inside their containers, so they carry on if Media Manager restarts.
+Running rips and encodes also show on the Dashboard, with the percentage and time left. If a rip or encode fails, the job shows why, it stays on the Dashboard for a day, and you get a notification. Rips and encodes run inside their containers, so they carry on if Media Manager restarts.
 
 ## Notifications and health
 

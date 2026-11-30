@@ -552,3 +552,5 @@ button { cursor: pointer; }
   .disc-tv { grid-template-columns: 1fr 1fr; }
 }
 .disc-auto-field { display: block; margin: 0 0 22px; }
+.dash-disc { display: block; width: 100%; border-color: #d9e2ef; background: #f5f8fc; color: #3f5f86; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.dash-disc:hover { border-color: #b9c9df; }

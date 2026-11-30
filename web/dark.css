@@ -251,3 +251,5 @@ html[data-theme="dark"] .disc-titles td { border-top: 1px solid #394039; color: 
 html[data-theme="dark"] .disc-titles td input { accent-color: #9dd1c0; }
 html[data-theme="dark"] .disc-titles tr.disc-picked td { background: #181d19; }
 html[data-theme="dark"] .disc-job-message { color: #bcc7c1; }
+html[data-theme="dark"] .dash-disc { border-color: #364151; background: #1b2026; color: #94acc8; }
+html[data-theme="dark"] .dash-disc:hover { border-color: #424f61; }

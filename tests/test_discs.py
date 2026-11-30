@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import configure, load_validator, run_threads_inline
+from helpers import FakeClock, configure, load_validator, run_threads_inline
 
 DRIVES = '''MSG:1005,0,1,"MakeMKV v2.0.0 linux(x64-release) started","%1 started","MakeMKV v2.0.0 linux(x64-release)"
 DRV:0,2,999,12,"BD-RE HL-DT-ST BD-RE BU40N 1.02 MO8N95A0612","{label}","/dev/sr0"
@@ -373,6 +373,32 @@ class RipEncodeTests(DiscTestCase):
         fresh = load_validator(self, STATE_DIR=str(self.mm.STATE))
         self.assertEqual(fresh.DISC_JOBS[0]["state"], "ripping")
         self.assertIn("tag", fresh.DISC_JOBS[0]["step"])
+
+    def test_after_a_restart_the_page_shows_the_rip_not_starting(self):
+        self.start()
+        self.tick()
+        self.mm.DISC.update(state="off", label="")
+        calls = len(self.docker.execs)
+        self.mm.watch_drive(self.settings())
+        self.assertEqual((self.mm.DISC["state"], self.mm.DISC["label"]), ("ripping", "KLAUS"))
+        self.assertEqual(len(self.docker.execs), calls, "the drive is left alone during the rip")
+
+    def test_rip_time_left_is_estimated(self):
+        clock = FakeClock().install(self.mm)
+        job = {"files": [1]}
+        self.assertEqual(self.mm.rip_eta(job, 0.0), 0, "nothing yet while MakeMKV opens the disc")
+        self.assertEqual(self.mm.rip_eta(job, 10.0), 0)
+        clock.now += 60
+        self.assertEqual(self.mm.rip_eta(job, 20.0), 480, "10% a minute, 80% to go")
+
+    def test_dashboard_shows_running_and_failed_rips(self):
+        self.start()
+        self.tick()
+        shown = self.mm.dashboard_discs(self.settings(), now=self.job()["updated"])
+        self.assertEqual([(j["title"], j["state"]) for j in shown], [("Klaus", "ripping")])
+        self.mm.cancel_disc_job(self.job()["id"])
+        self.assertEqual(self.mm.dashboard_discs(self.settings(), now=self.job()["updated"]), [], "cancelled isn't shown")
+        self.assertEqual(self.mm.dashboard_discs(dict(self.settings(), discs_enabled=False), now=0), [])
 
     def test_one_rip_at_a_time(self):
         self.start()

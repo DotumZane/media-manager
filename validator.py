@@ -4534,6 +4534,15 @@ def attach_requesters(described, matches, pulsarr_items):
                 item["timeline"]["requested"] = request["requested_at"]
 
 
+def dashboard_discs(settings, now):
+    """Rips and encodes to show on the dashboard: everything running, plus failures from the last day."""
+    if not settings.get("discs_enabled"):
+        return []
+    running = ("waiting", "ripping", "ripped", "encoding", "encoded")
+    return [job for job in public_disc_state()["jobs"]
+            if job["state"] in running or (job["state"] == "failed" and now - (job.get("updated") or 0) < 86400)]
+
+
 def build_dashboard(settings, now=None):
     now = time.time() if now is None else now
     data = build_downloads(settings, now=now, with_requests=True)
@@ -4547,6 +4556,7 @@ def build_dashboard(settings, now=None):
     data["indexers"] = indexers
     data["problems"] = health_problems()
     data["disks"] = disk_space()
+    data["discs"] = dashboard_discs(settings, now)
     data["plex"] = bool(media_name(settings))
     data["requests_on"] = bool(settings.get("radarr_url") or settings.get("sonarr_url")
                                or any(enabled(settings) for _, enabled, _ in REQUEST_SERVICES))
@@ -5412,6 +5422,20 @@ def new_disc_job(settings, match, kind, titles, season, first_episode):
     return job
 
 
+def rip_eta(job, overall):
+    """Time left, from how fast the rip has moved since it first showed progress (MakeMKV doesn't say)."""
+    now = time.time()
+    base = job.get("eta_base")
+    if not base or overall < base[1]:
+        if overall > 0:
+            job["eta_base"] = [now, overall]
+        return 0
+    elapsed, gained = now - base[0], overall - base[1]
+    if elapsed < 30 or gained <= 0:
+        return 0
+    return int((100 - overall) * elapsed / gained)
+
+
 def advance_rip(job, settings, tools, paths):
     if job.get("step"):
         finished, code, tail = poll_step(job)
@@ -5421,7 +5445,7 @@ def advance_rip(job, settings, tools, paths):
             done = len(job["done_rips"])
             if progress is not None:
                 overall = (done + progress / 100) / len(job["files"]) * 100
-                disc_job_update(job, progress=round(overall, 1),
+                disc_job_update(job, progress=round(overall, 1), eta=rip_eta(job, overall),
                                 message=f"Ripping {done + 1} of {len(job['files'])}" if len(job["files"]) > 1 else "Ripping")
             return
         job.pop("step", None)
@@ -5439,7 +5463,8 @@ def advance_rip(job, settings, tools, paths):
                     docker_exec(tools["makemkv"], ["eject", DISC.get("device") or "/dev/sr0"], timeout=30)
                 except Exception:
                     pass
-            disc_job_update(job, state="ripped", progress=100.0, message="Ripped. Waiting to encode.")
+            job.pop("eta_base", None)
+            disc_job_update(job, state="ripped", progress=100.0, eta=0, message="Ripped. Waiting to encode.")
             log(f"DISCS: Ripped {job['title']}.")
             return
     Path(paths["rip_here"]).mkdir(parents=True, exist_ok=True)
@@ -5676,8 +5701,13 @@ def watch_drive(settings):
     if reader is not None and getattr(reader, "is_alive", lambda: False)():
         return
     with DISC_LOCK:
-        busy = any(job["state"] in ("waiting", "ripping") for job in DISC_JOBS)
+        busy = next((job for job in DISC_JOBS if job["state"] in ("waiting", "ripping")), None)
+        known = DISC["label"]
     if busy:
+        if known != busy.get("label"):
+            # e.g. after a restart mid-rip: show the disc being ripped without touching the drive
+            set_disc(state="ripping", label=busy.get("label", ""), titles=[], pick=[], suggestions=[],
+                     look_alikes=0, discdb="", message="")
         return
     try:
         tools = disc_tools(dict(settings, disc_encode=False))

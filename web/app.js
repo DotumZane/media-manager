@@ -1329,6 +1329,21 @@ async function loadDashboard() {
         seed.uploaded && `${formatBytes(seed.uploaded)} uploaded`].filter(Boolean).join(" · ");
     }
 
+    document.querySelector("#dash-discs").replaceChildren(...(data.discs || []).map((job) => {
+      const line = document.createElement("button");
+      line.type = "button";
+      line.className = "dash-indexers dash-disc" + (job.state === "failed" ? " failing" : "");
+      const step = job.watched ? (job.kind === "rip" ? "MakeMKV is ripping" : "HandBrake is encoding")
+        : { waiting: "Waiting to rip", ripping: "Ripping", ripped: "Waiting to encode", encoding: "Encoding",
+          encoded: "Handing over", failed: "Disc rip failed" }[job.state] || job.state;
+      const title = job.title + (job.year ? ` (${job.year})` : "");
+      line.textContent = job.state === "failed"
+        ? `${step}: ${title}. ${job.message || ""}`
+        : [`Disc: ${step} ${title}`, `${Math.floor(job.progress || 0)}%`, formatEta(job.eta)].filter(Boolean).join(" · ");
+      line.addEventListener("click", () => showPage("discs"));
+      return line;
+    }));
+
     const diskLine = document.querySelector("#dash-disk");
     const disks = data.disks || [];
     const minFree = Number(document.querySelector('[name="min_free_gb"]').value || 0) * 1024 ** 3;
@@ -1451,7 +1466,7 @@ function ripInProgress(data) {
 
 function discStatusText(data) {
   const disc = data.disc;
-  const ripping = disc.state === "ready" && ripInProgress(data);
+  const ripping = ["ready", "ripping"].includes(disc.state) && ripInProgress(data);
   if (ripping) return `Ripping ${ripping.title}. Follow it below; the disc ejects when it's done.`;
   if (!data.enabled) return "Disc ripping is off. Turn it on under Disc ripping.";
   if (disc.state === "empty") return "No disc in the drive. Put one in and it's read automatically.";
@@ -1587,7 +1602,7 @@ async function loadDiscs() {
   try {
     const data = await requestJSON("/api/discs");
     const disc = data.disc;
-    document.querySelector("#disc-heading").textContent = ["ready", "reading"].includes(disc.state)
+    document.querySelector("#disc-heading").textContent = ["ready", "reading", "ripping"].includes(disc.state)
       ? (disc.label || "Disc") : (disc.drive_name || "Disc drive");
     document.querySelector("#disc-status").textContent = discStatusText(data);
     const dot = document.querySelector("#discs-nav-status");
