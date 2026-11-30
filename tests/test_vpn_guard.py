@@ -412,6 +412,29 @@ class LeftoverHelperTests(unittest.TestCase):
         self.mm.remove_leftover_helpers()
         self.assertTrue(self.calls)
 
+    def test_timed_out_create_is_deleted_by_name(self):
+        run_threads_inline(self.mm)
+        self.mm.HELPER_CLEANUP["last"] = self.clock.now  # skip the sweep
+        state = {"deletes": 0}
+
+        def docker(method, path, payload=None, timeout=5, ok_statuses=()):
+            self.calls.append((method, path))
+            if method == "POST" and path.startswith("/containers/create"):
+                raise TimeoutError("timed out")
+            if method == "DELETE":
+                state["deletes"] += 1
+                if state["deletes"] < 3:
+                    raise RuntimeError("Docker returned HTTP 404: no such container")
+            return b""
+        self.mm.docker_request = docker
+        self.mm.own_image = lambda: "image"
+        with self.assertRaises(TimeoutError):
+            self.mm.host_public_ip()
+        name = self.calls[0][1].split("name=")[1]
+        self.assertTrue(name.startswith("media-manager-ipcheck-"))
+        self.assertEqual([c for c in self.calls if c[0] == "DELETE"],
+                         [("DELETE", f"/containers/{name}?force=1")] * 3, "keeps trying until it's gone")
+
 
 if __name__ == "__main__":
     unittest.main()

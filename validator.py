@@ -559,6 +559,32 @@ def remove_leftover_helpers(force=False):
     return removed
 
 
+HELPER_REMOVE_RETRY_SECONDS = (2, 5, 10, 20, 30, 60)
+
+
+def remove_helper_by_name(name):
+    """A create that timed out may still finish inside Docker. Keep trying to
+    delete it by name for a couple of minutes so it never shows up in Unraid."""
+    for wait in HELPER_REMOVE_RETRY_SECONDS:
+        time.sleep(wait)
+        try:
+            docker_request("DELETE", f"/containers/{quote(name, safe='')}?force=1", timeout=10)
+            return True
+        except Exception:
+            pass  # not there (yet), or Docker still busy
+    return False
+
+
+def create_helper(name, config):
+    """Create a helper container; if Docker doesn't answer in time, clean up after it."""
+    try:
+        created = docker_request("POST", f"/containers/create?name={name}", config, timeout=30)
+    except Exception:
+        threading.Thread(target=remove_helper_by_name, args=(name,), daemon=True).start()
+        raise
+    return json.loads(created.decode("utf-8"))["Id"]
+
+
 def sweep_helpers():
     try:
         remove_leftover_helpers()
@@ -590,10 +616,8 @@ def host_public_ip():
         "print(u.urlopen(r,timeout=8).read(128).decode().strip())"
     )
     sweep_helpers()
-    name = HELPER_PREFIX + secrets.token_hex(4)
-    created = docker_request(
-        "POST",
-        f"/containers/create?name={name}",
+    helper_id = create_helper(
+        HELPER_PREFIX + secrets.token_hex(4),
         {
             "Image": own_image(),
             "Entrypoint": ["python3", "-c", code],
@@ -602,9 +626,7 @@ def host_public_ip():
             "User": f"{os.getuid()}:{os.getgid()}",
             "HostConfig": {"NetworkMode": "host"},
         },
-        timeout=30,
     )
-    helper_id = json.loads(created.decode("utf-8"))["Id"]
     encoded = quote(helper_id, safe="")
     try:
         docker_request("POST", f"/containers/{encoded}/start", timeout=10, ok_statuses=(304,))
@@ -684,9 +706,8 @@ def send_unraid_notification(subject, description, importance="normal"):
     if importance not in ("normal", "warning", "alert"):
         importance = "normal"
     sweep_helpers()
-    created = docker_request(
-        "POST",
-        f"/containers/create?name=media-manager-notify-{secrets.token_hex(4)}",
+    helper_id = create_helper(
+        f"media-manager-notify-{secrets.token_hex(4)}",
         {
             "Image": own_image(),
             "User": "0:0",
@@ -700,9 +721,7 @@ def send_unraid_notification(subject, description, importance="normal"):
             "Labels": {"net.mediamanager.helper": "notify"},
             "HostConfig": {"NetworkMode": "host", "Binds": ["/:/host"]},
         },
-        timeout=30,
     )
-    helper_id = json.loads(created.decode("utf-8"))["Id"]
     encoded = quote(helper_id, safe="")
     try:
         docker_request("POST", f"/containers/{encoded}/start", timeout=10, ok_statuses=(304,))
