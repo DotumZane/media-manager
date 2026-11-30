@@ -528,6 +528,42 @@ HELPER_PREFIX = "media-manager-ipcheck-"
 HOME_IP_REFRESH_SECONDS = 5 * 60
 HOME_IP_MAX_AGE_SECONDS = 60 * 60
 HOME_IP_LOCK = threading.Lock()
+HELPER_CLEANUP = {"last": 0.0}
+HELPER_CLEANUP_SECONDS = 10 * 60
+HELPER_STALE_SECONDS = 2 * 60
+
+
+def remove_leftover_helpers(force=False):
+    """Delete helper containers a slow or interrupted Docker call left behind.
+
+    A helper is created, started and deleted within seconds. If Docker is slow
+    to answer the create, Media Manager never learns the helper's id and can't
+    delete it, so sweep for old ones now and then.
+    """
+    now = time.time()
+    if not force and now - HELPER_CLEANUP["last"] < HELPER_CLEANUP_SECONDS:
+        return []
+    HELPER_CLEANUP["last"] = now
+    filters = quote(json.dumps({"label": ["net.mediamanager.helper"]}), safe="")
+    removed = []
+    for item in json.loads(docker_request("GET", f"/containers/json?all=1&filters={filters}").decode("utf-8")):
+        if now - float(item.get("Created") or 0) < HELPER_STALE_SECONDS:
+            continue  # may be in use right now
+        try:
+            docker_request("DELETE", f"/containers/{quote(str(item.get('Id', '')), safe='')}?force=1", timeout=10)
+            removed.append(str((item.get("Names") or ["?"])[0]).lstrip("/"))
+        except Exception:
+            pass
+    if removed:
+        log(f"Removed {len(removed)} leftover helper container(s): {', '.join(removed)}.")
+    return removed
+
+
+def sweep_helpers():
+    try:
+        remove_leftover_helpers()
+    except Exception:
+        pass  # no Docker socket, or Docker busy; try again later
 HOME_IP = {"value": "", "checked": 0.0}
 
 
@@ -553,6 +589,7 @@ def host_public_ip():
         "r=u.Request('https://api.ipify.org',headers={'User-Agent':'MediaManager-VPNGuard/1.0'});"
         "print(u.urlopen(r,timeout=8).read(128).decode().strip())"
     )
+    sweep_helpers()
     name = HELPER_PREFIX + secrets.token_hex(4)
     created = docker_request(
         "POST",
@@ -565,7 +602,7 @@ def host_public_ip():
             "User": f"{os.getuid()}:{os.getgid()}",
             "HostConfig": {"NetworkMode": "host"},
         },
-        timeout=10,
+        timeout=30,
     )
     helper_id = json.loads(created.decode("utf-8"))["Id"]
     encoded = quote(helper_id, safe="")
@@ -646,6 +683,7 @@ def send_unraid_notification(subject, description, importance="normal"):
     """
     if importance not in ("normal", "warning", "alert"):
         importance = "normal"
+    sweep_helpers()
     created = docker_request(
         "POST",
         f"/containers/create?name=media-manager-notify-{secrets.token_hex(4)}",
@@ -662,7 +700,7 @@ def send_unraid_notification(subject, description, importance="normal"):
             "Labels": {"net.mediamanager.helper": "notify"},
             "HostConfig": {"NetworkMode": "host", "Binds": ["/:/host"]},
         },
-        timeout=10,
+        timeout=30,
     )
     helper_id = json.loads(created.decode("utf-8"))["Id"]
     encoded = quote(helper_id, safe="")

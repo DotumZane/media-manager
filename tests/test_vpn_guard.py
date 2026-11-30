@@ -379,5 +379,39 @@ class HomeIPTests(unittest.TestCase):
         self.assertEqual(docker.stopped, ["qbittorrent"])
 
 
+class LeftoverHelperTests(unittest.TestCase):
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        self.calls = []
+        self.helpers = [
+            {"Id": "old", "Names": ["/media-manager-ipcheck-1b77f669"], "Created": self.clock.now - 8 * 3600},
+            {"Id": "new", "Names": ["/media-manager-ipcheck-aaaa0000"], "Created": self.clock.now - 5},
+        ]
+
+        def docker(method, path, payload=None, timeout=5, ok_statuses=()):
+            self.calls.append((method, path))
+            if method == "GET":
+                self.assertIn("net.mediamanager.helper", path)
+                return json.dumps(self.helpers).encode()
+            return b""
+        self.mm.docker_request = docker
+
+    def test_old_helpers_are_removed_and_new_ones_left(self):
+        self.assertEqual(self.mm.remove_leftover_helpers(), ["media-manager-ipcheck-1b77f669"])
+        self.assertIn(("DELETE", "/containers/old?force=1"), self.calls)
+        self.assertNotIn(("DELETE", "/containers/new?force=1"), self.calls)
+
+    def test_sweeps_at_most_every_ten_minutes(self):
+        self.mm.remove_leftover_helpers()
+        self.calls.clear()
+        self.clock.now += 60
+        self.assertEqual(self.mm.remove_leftover_helpers(), [])
+        self.assertEqual(self.calls, [])
+        self.clock.now += 600
+        self.mm.remove_leftover_helpers()
+        self.assertTrue(self.calls)
+
+
 if __name__ == "__main__":
     unittest.main()
