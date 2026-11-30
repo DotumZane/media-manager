@@ -74,8 +74,8 @@ html[data-theme="dark"] .toggle-track::after { background: #262626; box-shadow: 
 html[data-theme="dark"] .toggle-field > input:focus-visible + .toggle-track { outline: 3px solid rgba(69, 132, 99,.2); }
 html[data-theme="dark"] .toggle-field strong { color: #c6d0cb; }
 html[data-theme="dark"] .toggle-field small { color: #9fa9a3; }
-html[data-theme="dark"] .vpn-fields select { border: 1px solid #404840; background: #222522; color: #d5ddd9; }
-html[data-theme="dark"] .vpn-fields select:focus { border-color: #78a58d; background: #262626; box-shadow: 0 0 0 3px rgba(69, 132, 99,.1); }
+html[data-theme="dark"] .vpn-fields select, html[data-theme="dark"] .field select { border: 1px solid #404840; background: #222522; color: #d5ddd9; }
+html[data-theme="dark"] .vpn-fields select:focus, html[data-theme="dark"] .field select:focus { border-color: #78a58d; background: #262626; box-shadow: 0 0 0 3px rgba(69, 132, 99,.1); }
 html[data-theme="dark"] .vpn-container-list { border: 1px solid #404840; background: #222522; }
 html[data-theme="dark"] .vpn-container-choice { border-bottom: 1px solid #394039; color: #c8d3cc; }
 html[data-theme="dark"] .field .vpn-container-choice input { accent-color: #9dd1c0; }
@@ -238,3 +238,16 @@ html[data-theme="dark"] .jellyfin-icon { background: #7b57c4; }
 html[data-theme="dark"] .card-icon.jellyfin-icon { border-color: #3e3154; background: #1d1923; color: #8e75c1; }
 html[data-theme="dark"] .overseerr-icon { background: #5a5fd0; }
 html[data-theme="dark"] .card-icon.overseerr-icon { border-color: #2f2f52; background: #191925; color: #6c6fbf; }
+html[data-theme="dark"] .disc-step { color: #d5ddd9; }
+html[data-theme="dark"] .disc-matches { border: 1px solid #3e453e; background: #222522; }
+html[data-theme="dark"] .disc-match input { accent-color: #9dd1c0; }
+html[data-theme="dark"] .disc-empty { color: #9fa9a3; }
+html[data-theme="dark"] .disc-search select, html[data-theme="dark"] .disc-search input { border: 1px solid #434a44; background: #262626; color: #d5ddd9; }
+html[data-theme="dark"] .disc-note { background: #1a1e1b; color: #bcc7c1; }
+html[data-theme="dark"] .disc-note-warning { background: #271f15; color: #e0caa9; }
+html[data-theme="dark"] .disc-titles-wrap { border: 1px solid #3e453e; }
+html[data-theme="dark"] .disc-titles th { background: #1d1f1d; color: #9fa9a3; }
+html[data-theme="dark"] .disc-titles td { border-top: 1px solid #394039; color: #c8d3cc; }
+html[data-theme="dark"] .disc-titles td input { accent-color: #9dd1c0; }
+html[data-theme="dark"] .disc-titles tr.disc-picked td { background: #181d19; }
+html[data-theme="dark"] .disc-job-message { color: #bcc7c1; }

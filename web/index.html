@@ -31,6 +31,10 @@
             <button class="nav-item" type="button" data-page-target="activity" aria-current="false">
               <span class="nav-icon" aria-hidden="true">≋</span><span class="nav-label">Activity</span>
             </button>
+            <button class="nav-item" type="button" data-page-target="discs" data-uses-setting="discs_enabled" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">◉</span><span class="nav-label">Discs</span>
+              <span class="nav-status" id="discs-nav-status" aria-label="No disc"></span>
+            </button>
           </div>
           <div class="nav-group" data-nav-group>
             <div class="nav-caption">SETUP</div>
@@ -51,6 +55,9 @@
             </button>
             <button class="nav-item" type="button" data-page-target="backup" aria-current="false">
               <span class="nav-icon" aria-hidden="true">⇩</span><span class="nav-label">Backup</span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="disc-setup" data-uses-setting="discs_enabled" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Disc ripping</span>
             </button>
           </div>
           <div class="nav-group" data-nav-group>
@@ -770,6 +777,71 @@
               </div>
             </section>
 
+            <section class="settings-page" data-settings-page="disc-setup" hidden>
+              <div class="settings-card disc-setup-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">◎</div>
+                  <div><h2>Disc ripping</h2><p>Rip DVDs and Blu-rays with MakeMKV, shrink them with HandBrake, then check and import them like any download.</p></div>
+                </div>
+                <label class="toggle-field">
+                  <input name="discs_enabled" type="checkbox" />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Turn on disc ripping</strong><small>Adds a Discs page that watches the drive. Media Manager runs MakeMKV and HandBrake inside their own containers, so it needs the Docker socket.</small></span>
+                </label>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>MakeMKV container</span>
+                    <select name="makemkv_container" id="makemkv-container"><option value="">Automatic</option></select>
+                    <small>Rips go to its /output folder (for example Movies/Raw). Pass both the drive's /dev/srX and /dev/sgX devices to it.</small>
+                  </label>
+                  <label class="field">
+                    <span>HandBrake container</span>
+                    <select name="handbrake_container" id="handbrake-container"><option value="">Automatic</option></select>
+                    <small>It needs to see the rips folder, for example by mapping /mnt/user to /storage. For NVIDIA encoding, use an NVENC build.</small>
+                  </label>
+                </div>
+                <label class="toggle-field">
+                  <input name="disc_encode" type="checkbox" />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Encode with HandBrake</strong><small>Shrinks a 30 GB Blu-ray rip to a few GB. Keeps every audio track untouched, every subtitle and the chapters. Off: the rip itself is imported.</small></span>
+                </label>
+                <div class="field-grid two">
+                  <label class="field">
+                    <span>Encoder</span>
+                    <select name="disc_encoder">
+                      <option value="nvenc_h265">H.265 on an NVIDIA card (NVENC)</option>
+                      <option value="nvenc_h265_10bit">H.265 10-bit on an NVIDIA card</option>
+                      <option value="nvenc_h264">H.264 on an NVIDIA card</option>
+                      <option value="x265">H.265 on the CPU (slow, smallest)</option>
+                      <option value="x265_10bit">H.265 10-bit on the CPU</option>
+                      <option value="x264">H.264 on the CPU</option>
+                    </select>
+                    <small>4K discs always use 10-bit H.265 to keep HDR.</small>
+                  </label>
+                  <label class="field">
+                    <span>Quality</span>
+                    <input name="disc_quality" type="number" min="0" max="51" required />
+                    <small>Lower is better and bigger. 20–24 suits 1080p; try 24–26 for 4K.</small>
+                  </label>
+                </div>
+                <label class="toggle-field">
+                  <input name="disc_eject" type="checkbox" />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Eject when the rip is done</strong><small>Ready for the next disc while the last one encodes.</small></span>
+                </label>
+                <label class="toggle-field">
+                  <input name="disc_use_discdb" type="checkbox" />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Ask TheDiscDB about tricky discs</strong><small>Some Blu-rays hide the movie among dozens of look-alike titles. TheDiscDB, a free community database, often knows which one is real. Only the movie's name is sent.</small></span>
+                </label>
+                <label class="toggle-field">
+                  <input name="disc_keep_rips" type="checkbox" />
+                  <span class="toggle-track" aria-hidden="true"></span>
+                  <span><strong>Keep the original rips</strong><small>Leaves the full-size rip in the rips folder after encoding. Off: it's deleted once the encode is handed on.</small></span>
+                </label>
+              </div>
+            </section>
+
             <section class="settings-page" data-settings-page="backup" hidden>
               <div class="settings-card">
                 <div class="card-heading">
@@ -861,6 +933,51 @@
                 <strong>Nothing downloading</strong>
                 <span>New downloads from Radarr and Sonarr appear here as soon as they're grabbed.</span>
               </div>
+            </div>
+          </section>
+
+          <section class="settings-page" data-settings-page="discs" hidden>
+            <div class="activity-card">
+              <div class="activity-heading">
+                <div class="card-icon activity-icon" aria-hidden="true">◉</div>
+                <div><h2 id="disc-heading">Disc drive</h2><p id="disc-status">Checking the drive…</p></div>
+                <div class="disc-buttons">
+                  <button class="button button-quiet" id="disc-reread" type="button">Read again</button>
+                  <button class="button button-secondary" id="disc-eject" type="button">Eject</button>
+                </div>
+              </div>
+              <div class="disc-panel" id="disc-panel" hidden>
+                <h3 class="disc-step">1. What is it?</h3>
+                <div class="disc-matches" id="disc-matches" role="radiogroup" aria-label="Matches"></div>
+                <div class="disc-search">
+                  <select id="disc-kind" aria-label="Movie or TV">
+                    <option value="movie">Movie</option>
+                    <option value="tv">TV show</option>
+                  </select>
+                  <input id="disc-term" type="search" placeholder="Search Radarr or Sonarr" aria-label="Search" />
+                  <button class="button button-secondary" id="disc-search" type="button">Search</button>
+                </div>
+                <h3 class="disc-step">2. Which titles?</h3>
+                <p class="disc-note" id="disc-note" hidden></p>
+                <div class="disc-titles-wrap">
+                  <table class="disc-titles">
+                    <thead><tr><th></th><th>Title</th><th>Length</th><th>Size</th><th>Chapters</th><th>Playlist</th><th>Picture</th></tr></thead>
+                    <tbody id="disc-titles"></tbody>
+                  </table>
+                </div>
+                <div class="disc-tv" id="disc-tv" hidden>
+                  <label class="field"><span>Season</span><input id="disc-season" type="number" min="0" max="100" value="1" /></label>
+                  <label class="field"><span>First episode on this disc</span><input id="disc-episode" type="number" min="1" max="999" value="1" /></label>
+                </div>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-primary" id="disc-rip" type="button">Rip</button>
+                    <span class="test-result" id="disc-rip-result" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+              <h3 class="disc-step" id="disc-jobs-heading" hidden>Rips</h3>
+              <div class="downloads-list" id="disc-jobs" aria-live="polite"></div>
             </div>
           </section>
 

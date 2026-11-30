@@ -1,4 +1,6 @@
 import base64
+import csv
+import re
 import hmac
 import os
 import secrets
@@ -32,6 +34,9 @@ LOGIN_MAX_FAILURES = 5
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_LOCK = threading.Lock()
 LOGIN_FAILURES = {}
+
+CONTAINER_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+DISC_ENCODERS = ("nvenc_h265", "nvenc_h265_10bit", "nvenc_h264", "x265", "x265_10bit", "x264")
 
 
 def default_settings():
@@ -92,6 +97,15 @@ def default_settings():
         "notify_enabled": False,
         "notify_ready": True,
         "notify_after_minutes": "15",
+        "discs_enabled": False,
+        "makemkv_container": "",
+        "handbrake_container": "",
+        "disc_encode": True,
+        "disc_encoder": "nvenc_h265",
+        "disc_quality": "22",
+        "disc_keep_rips": False,
+        "disc_eject": True,
+        "disc_use_discdb": True,
     }
 
 
@@ -121,6 +135,18 @@ def normalize_settings(raw):
         raise ValueError("Ready-to-watch notifications on/off must be true or false.")
     if not isinstance(settings["vpn_auto_restart"], bool):
         raise ValueError("Auto-restart must be true or false.")
+    for field in ("discs_enabled", "disc_encode", "disc_keep_rips", "disc_eject", "disc_use_discdb"):
+        if not isinstance(settings[field], bool):
+            raise ValueError(f"{field.replace('_', ' ').capitalize()} must be true or false.")
+    for field in ("makemkv_container", "handbrake_container"):
+        value = settings[field]
+        if not isinstance(value, str):
+            raise ValueError(f"{field.replace('_', ' ').capitalize()} must be text.")
+        settings[field] = value.strip()
+        if len(settings[field]) > 128 or any(c not in CONTAINER_NAME_CHARS for c in settings[field]):
+            raise ValueError("A disc ripping container name is invalid.")
+    if settings["disc_encoder"] not in DISC_ENCODERS:
+        raise ValueError("Choose one of the listed encoders.")
     for field in ("vpn_check_container", "vpn_home_ip_source"):
         value = settings[field]
         if not isinstance(value, str):
@@ -169,6 +195,7 @@ def normalize_settings(raw):
         ("vpn_restart_after_minutes", 1, 1440),
         ("notify_after_minutes", 1, 1440),
         ("min_free_gb", 0, 1_000_000),
+        ("disc_quality", 0, 51),
     ):
         try:
             settings[field] = int(settings[field])
@@ -461,14 +488,14 @@ class UnixSocketHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def docker_request(method, path, payload=None, timeout=5, ok_statuses=()):
+def docker_request(method, path, payload=None, timeout=5, ok_statuses=(), max_bytes=1024 * 1024):
     connection = UnixSocketHTTPConnection(DOCKER_SOCKET_PATH, timeout=timeout)
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"} if body is not None else {}
     try:
         connection.request(method, "/v1.41" + path, body=body, headers=headers)
         response = connection.getresponse()
-        response_body = response.read(1024 * 1024)
+        response_body = response.read(max_bytes)
         if not (200 <= response.status < 300 or response.status in ok_statuses):
             detail = response_body.decode("utf-8", "replace")[:300]
             raise RuntimeError(f"Docker returned HTTP {response.status}: {detail}")
@@ -509,11 +536,12 @@ def docker_container_records():
             "state": str(item.get("State", "unknown")),
             "status": str(item.get("Status", ""))[:100],
             "network": str((item.get("HostConfig") or {}).get("NetworkMode", ""))[:100],
+            "image": str(item.get("Image", ""))[:200],
         })
     return sorted(result, key=lambda item: item["name"].lower())
 
 
-def docker_stdout(output):
+def docker_stdout(output, encoding="ascii"):
     """Return stdout text from a Docker exec or logs stream (multiplexed or raw)."""
     stdout = bytearray()
     if output and len(output) >= 8 and output[0] in (1, 2):
@@ -528,13 +556,12 @@ def docker_stdout(output):
                 stdout.extend(chunk)
     else:
         stdout.extend(output)
-    return stdout.decode("ascii", "ignore").strip()
+    return stdout.decode(encoding, "ignore").strip()
 
 
 DEFAULT_IMAGE = "ghcr.io/dotumzane/media-manager:latest"
 HELPER_PREFIX = "media-manager-ipcheck-"
 HOME_IP_HELPER = "__helper__"
-CONTAINER_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 HOME_IP_REFRESH_SECONDS = 5 * 60
 HOME_IP_MAX_AGE_SECONDS = 60 * 60
 HOME_IP_LOCK = threading.Lock()
@@ -1704,6 +1731,9 @@ class SetupHandler(BaseHTTPRequestHandler):
                     "message": docker_connection_message(exc),
                 })
             return
+        if path == "/api/discs":
+            self.send_json(200, dict(public_disc_state(), ok=True, enabled=CONFIG["discs_enabled"]))
+            return
         if path == "/api/downloads":
             include_all = parse_qs(urlsplit(self.path).query).get("all", ["0"])[0] == "1"
             with CONFIG_LOCK:
@@ -1848,6 +1878,48 @@ class SetupHandler(BaseHTTPRequestHandler):
                 )
                 log("VPN GUARD: Manually re-armed. Stopped containers were not restarted.")
                 self.send_json(200, {"ok": True, "status": read_vpn_status()})
+                return
+
+            if path.startswith("/api/discs/"):
+                try:
+                    settings = disc_settings()
+                    if not isinstance(payload, dict):
+                        raise ValueError("Send the request as a JSON object.")
+                    if not settings["discs_enabled"]:
+                        raise ValueError("Turn on disc ripping first.")
+                    if path == "/api/discs/search":
+                        kind = "tv" if payload.get("kind") == "tv" else "movie"
+                        term = str(payload.get("term", "")).strip()[:100]
+                        if not term:
+                            raise ValueError("Type a title to search for.")
+                        self.send_json(200, {"ok": True, "results": disc_lookup(settings, term, kind)})
+                    elif path == "/api/discs/discdb":
+                        match_discdb(str(payload.get("match", "")))
+                        self.send_json(200, dict(public_disc_state(), ok=True))
+                    elif path == "/api/discs/rip":
+                        self.send_json(200, {"ok": True, "message": start_disc_rip(settings, payload)})
+                    elif path == "/api/discs/cancel":
+                        self.send_json(200, {"ok": True, "message": cancel_disc_job(str(payload.get("job", "")))})
+                    elif path == "/api/discs/reread":
+                        set_disc(state="empty", label="")
+                        self.send_json(200, {"ok": True, "message": "Reading the disc again."})
+                    elif path == "/api/discs/eject":
+                        tools = disc_tools(dict(settings, disc_encode=False))
+                        with DISC_LOCK:
+                            device = DISC.get("device") or "/dev/sr0"
+                            busy = any(job["state"] == "ripping" for job in DISC_JOBS)
+                        if busy:
+                            raise ValueError("A rip is using the drive. Cancel it first.")
+                        docker_exec(tools["makemkv"], ["eject", device], timeout=30)
+                        set_disc(state="empty", label="", titles=[], suggestions=[])
+                        self.send_json(200, {"ok": True, "message": "Ejected."})
+                    else:
+                        self.send_json(404, {"ok": False, "message": "Not found."})
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    raise ValueError(service_error_text(exc) if isinstance(exc, (HTTPError, URLError, OSError))
+                                     else str(exc)[:300])
                 return
 
             if path == "/api/action":
@@ -4827,6 +4899,827 @@ def process_pending_imports():
 # exactly the same. So before checking anything, ask the download clients
 # what they're still working on.
 
+# ---------------------------------------------------------------------------
+# Discs: rip with MakeMKV, encode with HandBrake, then hand the result to the
+# normal check-and-import pipeline. Both tools run inside their own
+# containers; Media Manager drives them with `docker exec`.
+# ---------------------------------------------------------------------------
+
+MAKEMKVCON = "/opt/makemkv/bin/makemkvcon"
+HANDBRAKECLI = "HandBrakeCLI"
+DISC_TICK_SECONDS = 5
+DISC_DRIVE_POLL_SECONDS = 15
+DISC_LOCK = threading.RLock()
+DISC_JOBS_FILE = STATE / "discs.json"
+DISC = {"state": "off", "message": "", "label": "", "device": "", "drive": None, "titles": [],
+        "kind": "movie", "pick": [], "look_alikes": 0, "discdb": "", "suggestions": [], "checked": 0.0}
+DISC_JOBS = []
+DISC_MATCHES = {}        # opaque key -> Radarr/Sonarr lookup record; ids never go to the page
+DISCDB_CACHE = {}
+DISC_READ_THREAD = {"thread": None}
+DISC_LABEL_NOISE = {"disc", "disk", "d1", "d2", "d3", "d4", "bluray", "blu", "ray", "bd", "bd25", "bd50", "4k",
+                    "uhd", "us", "usa", "uk", "ws", "fs", "dvd", "region", "r1", "r2", "a", "b", "the_movie"}
+
+
+def disc_settings():
+    with CONFIG_LOCK:
+        return dict(CONFIG)
+
+
+# --- Docker helpers -------------------------------------------------------
+
+def docker_exec(container, cmd, user="", env=None, timeout=30, detach=False, max_bytes=8 * 1024 * 1024):
+    """Run a command in a container. Returns (exit code, stdout) or, detached, None."""
+    body = {"AttachStdout": not detach, "AttachStderr": not detach, "Tty": False, "Cmd": cmd}
+    if user:
+        body["User"] = user
+    if env:
+        body["Env"] = [f"{key}={value}" for key, value in env.items()]
+    created = docker_request("POST", f"/containers/{quote(container, safe='')}/exec", body, timeout=10)
+    exec_id = quote(json.loads(created.decode("utf-8"))["Id"], safe="")
+    output = docker_request("POST", f"/exec/{exec_id}/start", {"Detach": detach, "Tty": False},
+                            timeout=timeout, max_bytes=max_bytes)
+    if detach:
+        return None
+    info = json.loads(docker_request("GET", f"/exec/{exec_id}/json").decode("utf-8"))
+    return info.get("ExitCode"), docker_stdout(output, "utf-8")
+
+
+def container_info(name):
+    return json.loads(docker_request("GET", f"/containers/{quote(name, safe='')}/json").decode("utf-8"))
+
+
+def container_mounts(info):
+    return [(m.get("Source", ""), m.get("Destination", "")) for m in info.get("Mounts") or []
+            if m.get("Source") and m.get("Destination")]
+
+
+def own_mounts():
+    return container_mounts(container_info(socket.gethostname()))
+
+
+def path_to_host(mounts, path):
+    """A path inside a container, as it is on the server."""
+    path = str(path)
+    best = None
+    for source, dest in mounts:
+        if path == dest or path.startswith(dest.rstrip("/") + "/"):
+            if best is None or len(dest) > len(best[1]):
+                best = (source, dest)
+    if not best:
+        return None
+    return best[0].rstrip("/") + path[len(best[1].rstrip("/")):]
+
+
+def path_in_container(mounts, host_path):
+    """A server path, as a container sees it (None if it isn't mounted)."""
+    host_path = str(host_path)
+    best = None
+    for source, dest in mounts:
+        if host_path == source or host_path.startswith(source.rstrip("/") + "/"):
+            if best is None or len(source) > len(best[0]):
+                best = (source, dest)
+    if not best:
+        return None
+    return best[1].rstrip("/") + host_path[len(best[0].rstrip("/")):]
+
+
+def find_disc_container(setting, word):
+    """The named container, or the first whose image or name mentions the tool."""
+    records = docker_container_records()
+    if setting:
+        return next((item for item in records if item["name"] == setting), None)
+    for item in records:
+        if word in item.get("image", "").lower() or word in item["name"].lower():
+            return item
+    return None
+
+
+def exec_user(info):
+    """Run as the container's own app user, so files belong to it and it can use the drive."""
+    env = dict(entry.split("=", 1) for entry in (info.get("Config") or {}).get("Env") or [] if "=" in entry)
+    if "USER_ID" in env:
+        return "app"   # jlesage-style images create "app" with the drive's group added
+    if env.get("PUID"):
+        return f"{env['PUID']}:{env.get('PGID', env['PUID'])}"
+    return ""
+
+
+# --- Reading discs --------------------------------------------------------
+
+def parse_makemkv(text):
+    """Pull drives and titles out of `makemkvcon -r info` output."""
+    drives, titles, messages = [], {}, []
+    for line in text.splitlines():
+        kind, _, rest = line.partition(":")
+        try:
+            fields = next(csv.reader([rest]))
+        except Exception:
+            continue
+        if kind == "DRV" and len(fields) >= 7:
+            index, visible = int(fields[0]), int(fields[1])
+            if fields[4] or fields[6]:
+                drives.append({"index": index, "has_disc": visible == 2, "drive": fields[4],
+                               "label": fields[5], "device": fields[6]})
+        elif kind == "TINFO" and len(fields) >= 4:
+            title = titles.setdefault(int(fields[0]), {"index": int(fields[0])})
+            title[int(fields[1])] = fields[3]
+        elif kind == "SINFO" and len(fields) >= 5:
+            title = titles.setdefault(int(fields[0]), {"index": int(fields[0])})
+            if fields[1] == "0" and fields[2] == "19":
+                title["resolution"] = fields[4]
+        elif kind == "MSG" and len(fields) >= 4:
+            messages.append(fields[3])
+    result = []
+    for index in sorted(titles):
+        raw = titles[index]
+        result.append({
+            "index": index,
+            "name": raw.get(2, ""),
+            "chapters": int(raw.get(8) or 0),
+            "seconds": clock_seconds(raw.get(9, "")) or 0,
+            "size": int(raw.get(11) or 0),
+            "size_text": raw.get(10, ""),
+            "playlist": raw.get(16, ""),
+            "segments": raw.get(26, ""),
+            "file": raw.get(27, ""),
+            "resolution": raw.get("resolution", ""),
+        })
+    return drives, result, messages
+
+
+def title_height(title):
+    try:
+        return int(str(title.get("resolution", "")).lower().split("x")[1])
+    except (IndexError, ValueError):
+        return 0
+
+
+def quality_name(title):
+    height = title_height(title)
+    if height >= 2000:
+        return "Bluray-2160p"
+    if height >= 1000:
+        return "Bluray-1080p"
+    if height >= 700:
+        return "Bluray-720p"
+    return "DVD"
+
+
+def pick_titles(titles):
+    """Choose what to rip: (kind guess, title indexes, number of look-alike titles)."""
+    if not titles:
+        return "movie", [], 0
+    # A "play all" title is roughly the sum of the episodes; leave it out.
+    longest = max(titles, key=lambda t: t["seconds"])
+    others = [t for t in titles if t is not longest and t["seconds"] >= 15 * 60]
+    total = sum(t["seconds"] for t in others)
+    if len(others) >= 2 and abs(total - longest["seconds"]) <= longest["seconds"] * 0.03:
+        titles = [t for t in titles if t is not longest]
+        longest = max(titles, key=lambda t: t["seconds"])
+    if longest["seconds"] >= 75 * 60:
+        look_alikes = [t for t in titles if abs(t["seconds"] - longest["seconds"]) <= 60
+                       and (not longest["size"] or abs(t["size"] - longest["size"]) <= longest["size"] * 0.03)]
+        if len(look_alikes) == 1:
+            return "movie", [longest["index"]], 0
+        return "movie", [], len(look_alikes)
+    episodes = [t for t in titles if 15 * 60 <= t["seconds"] <= 75 * 60]
+    if len(episodes) >= 2:
+        middle = sorted(t["seconds"] for t in episodes)[len(episodes) // 2]
+        episodes = [t for t in episodes if abs(t["seconds"] - middle) <= middle * 0.25]
+        return "tv", [t["index"] for t in episodes], 0
+    return "movie", [longest["index"]], 0
+
+
+def label_search_term(label):
+    words = re.split(r"[\s_.\-]+", label.lower())
+    words = [w for w in words if w and w not in DISC_LABEL_NOISE and not re.fullmatch(r"d(isc)?\d+", w)]
+    return " ".join(words).strip()
+
+
+def makemkv_drives(container, user):
+    code, text = docker_exec(container, [MAKEMKVCON, "-r", "info", "disc:9999"],
+                             user=user, env={"HOME": "/config"}, timeout=60)
+    drives, _, messages = parse_makemkv(text)
+    return drives, messages
+
+
+def read_disc_titles(container, user, drive_index):
+    keep = r"^(TINFO:[0-9]+,(2|8|9|10|11|16|26|27),|SINFO:[0-9]+,0,19,|MSG:|DRV:)"
+    code, text = docker_exec(
+        container,
+        ["sh", "-c", f'{MAKEMKVCON} -r info disc:{int(drive_index)} 2>&1 | grep -E "{keep}"'],
+        user=user, env={"HOME": "/config"}, timeout=900)
+    return parse_makemkv(text)
+
+
+# --- TheDiscDB ------------------------------------------------------------
+
+DISCDB_API = "https://api.github.com/repos/TheDiscDb/data/contents/data"
+DISCDB_RAW = "https://raw.githubusercontent.com/TheDiscDb/data/main/data"
+
+
+def discdb_folder(title, year):
+    name = "".join(c for c in title if c not in '\\/:*?"<>|').strip()
+    return f"{name} ({year})"
+
+
+def discdb_get(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "MediaManager", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        return response.read(4 * 1024 * 1024).decode("utf-8", "replace")
+
+
+def parse_discdb_summary(text):
+    entries = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        entry = {}
+        for line in block.splitlines():
+            key, _, value = line.partition(":")
+            entry[key.strip()] = value.strip()
+        if entry:
+            entries.append(entry)
+    return entries
+
+
+def discdb_main_movies(title, year):
+    """Every main-movie segment map TheDiscDB lists for this movie, across its releases."""
+    folder = discdb_folder(title, year)
+    if folder in DISCDB_CACHE:
+        return DISCDB_CACHE[folder]
+    found = []
+    base = f"{DISCDB_API}/movie/{quote(folder)}"
+    for release in json.loads(discdb_get(base)):
+        if release.get("type") != "dir":
+            continue
+        for item in json.loads(discdb_get(f"{base}/{quote(release['name'])}")):
+            if not item.get("name", "").endswith("-summary.txt"):
+                continue
+            text = discdb_get(f"{DISCDB_RAW}/movie/{quote(folder)}/{quote(release['name'])}/{quote(item['name'])}")
+            for entry in parse_discdb_summary(text):
+                if entry.get("Type") == "MainMovie" and entry.get("Segment Map"):
+                    found.append({"segments": entry["Segment Map"], "seconds": clock_seconds(entry.get("Duration", "")) or 0,
+                                  "release": release["name"]})
+    DISCDB_CACHE[folder] = found
+    return found
+
+
+def discdb_pick(titles, title, year):
+    """The one title whose segment order matches TheDiscDB's main movie, or None."""
+    known = {entry["segments"] for entry in discdb_main_movies(title, year)}
+    matches = [t for t in titles if t["segments"] and t["segments"] in known]
+    return matches[0] if len(matches) == 1 else None
+
+
+# --- Identifying ----------------------------------------------------------
+
+def disc_lookup(settings, term, kind):
+    """Search Radarr or Sonarr; each result gets an opaque key for the page."""
+    app = "Radarr" if kind == "movie" else "Sonarr"
+    path = "/api/v3/movie/lookup" if kind == "movie" else "/api/v3/series/lookup"
+    records = json.loads(arr_request(settings, app, "GET", f"{path}?term={quote(term)}").decode("utf-8"))
+    results = []
+    with DISC_LOCK:
+        for record in records[:8]:
+            key = secrets.token_urlsafe(9)
+            DISC_MATCHES[key] = {"kind": kind, "record": record}
+            results.append({"key": key, "kind": kind, "title": record.get("title", ""), "year": record.get("year") or "",
+                            "in_library": bool(record.get("id"))})
+        while len(DISC_MATCHES) > 200:
+            DISC_MATCHES.pop(next(iter(DISC_MATCHES)))
+    return results
+
+
+def most_used(items, field):
+    counts = {}
+    for item in items:
+        if item.get(field) is not None:
+            counts[item[field]] = counts.get(item[field], 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
+def ensure_in_library(settings, match):
+    """Radarr/Sonarr only import things they already know; add it (without searching) if needed."""
+    record = dict(match["record"])
+    if record.get("id"):
+        return record
+    movie = match["kind"] == "movie"
+    app = "Radarr" if movie else "Sonarr"
+    library = json.loads(arr_request(settings, app, "GET", "/api/v3/movie" if movie else "/api/v3/series").decode("utf-8"))
+    profiles = json.loads(arr_request(settings, app, "GET", "/api/v3/qualityprofile").decode("utf-8"))
+    roots = json.loads(arr_request(settings, app, "GET", "/api/v3/rootfolder").decode("utf-8"))
+    if not profiles or not roots:
+        raise RuntimeError(f"{app} needs a quality profile and a root folder before it can add {record.get('title')}.")
+    record["qualityProfileId"] = most_used(library, "qualityProfileId") or profiles[0]["id"]
+    record["rootFolderPath"] = most_used(library, "rootFolderPath") if movie else None
+    if not record["rootFolderPath"]:
+        record["rootFolderPath"] = roots[0]["path"]
+    record["monitored"] = True
+    if movie:
+        record["addOptions"] = {"searchForMovie": False}
+    else:
+        record["seasonFolder"] = True
+        record["addOptions"] = {"searchForMissingEpisodes": False, "monitor": "none"}
+    added = json.loads(arr_request(settings, app, "POST", "/api/v3/movie" if movie else "/api/v3/series", record).decode("utf-8"))
+    log(f"DISCS: Added {record.get('title')} to {app} so the rip can be imported.")
+    return added
+
+
+def disc_file_name(text):
+    return "".join(c for c in text if c not in '\\/:*?"<>|').strip().rstrip(".")[:150] or "Disc"
+
+
+# --- Jobs -----------------------------------------------------------------
+
+def save_disc_jobs():
+    with DISC_LOCK:
+        data = json.dumps(DISC_JOBS, indent=1)
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(prefix=".discs-", suffix=".tmp", dir=STATE)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(data)
+        os.replace(temp_name, DISC_JOBS_FILE)
+    except OSError as exc:
+        log(f"DISCS: Couldn't save the disc jobs: {exc}")
+
+
+def load_disc_jobs():
+    try:
+        jobs = json.loads(DISC_JOBS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(jobs, list):
+        with DISC_LOCK:
+            DISC_JOBS[:] = [job for job in jobs if isinstance(job, dict) and job.get("id")]
+
+
+load_disc_jobs()
+
+ACTIVE_DISC_STATES = ("waiting", "ripping", "ripped", "encoding", "encoded")
+
+
+def disc_job_update(job, **changes):
+    with DISC_LOCK:
+        job.update(changes, updated=time.time())
+    save_disc_jobs()
+
+
+def start_step(job, container, user, cmd, name):
+    """Start a long command detached; its output and exit code go to files in the container's /tmp."""
+    tag = f"mm-{job['id']}-{name}"
+    script = (f'{" ".join(shell_quote(part) for part in cmd)} > /tmp/{tag}.log 2>&1 & '
+              f'echo $! > /tmp/{tag}.pid; wait $!; echo $? > /tmp/{tag}.exit')
+    docker_exec(container, ["sh", "-c", script], user=user, env={"HOME": "/config"}, detach=True)
+    job["step"] = {"container": container, "user": user, "tag": tag, "started": time.time()}
+
+
+def shell_quote(text):
+    return "'" + str(text).replace("'", "'\\''") + "'"
+
+
+def poll_step(job):
+    """(finished, exit code, last output) for the job's running command."""
+    step = job["step"]
+    tag = step["tag"]
+    code, text = docker_exec(step["container"], ["sh", "-c",
+        f'echo "EXIT=$(cat /tmp/{tag}.exit 2>/dev/null)"; [ -f /tmp/{tag}.log ] && echo LOG=yes || echo LOG=no; '
+        f'tail -c 4000 /tmp/{tag}.log 2>/dev/null'], user=step["user"], timeout=20)
+    lines = text.split("\n", 2)
+    exit_text = lines[0].partition("=")[2].strip() if lines else ""
+    has_log = len(lines) > 1 and lines[1].strip() == "LOG=yes"
+    tail = lines[2] if len(lines) > 2 else ""
+    if exit_text:
+        return True, int(exit_text) if exit_text.lstrip("-").isdigit() else 1, tail
+    if not has_log and time.time() - step["started"] > 60:
+        return True, -1, "The container restarted, so the step was lost."
+    return False, None, tail
+
+
+def stop_step(job):
+    step = job.get("step")
+    if not step:
+        return
+    tag = step["tag"]
+    try:
+        docker_exec(step["container"], ["sh", "-c", f"kill $(cat /tmp/{tag}.pid) 2>/dev/null"], user=step["user"], timeout=10)
+    except Exception:
+        pass
+
+
+def makemkv_progress(text):
+    values = re.findall(r"PRGV:(\d+),(\d+),(\d+)", text)
+    if not values:
+        return None
+    current, total, maximum = (int(v) for v in values[-1])
+    return min(100.0, total * 100.0 / maximum) if maximum else None
+
+
+def makemkv_error(text):
+    messages = re.findall(r'MSG:\d+,\d+,\d+,"([^"]*)"', text)
+    useful = [m for m in messages if "fail" in m.lower() or "error" in m.lower()]
+    return (useful or messages or ["MakeMKV stopped without saying why."])[-1][:200]
+
+
+def handbrake_progress(text):
+    values = re.findall(r"Encoding: task \d+ of \d+, ([\d.]+) %", text)
+    return float(values[-1]) if values else None
+
+
+def handbrake_eta(text):
+    values = re.findall(r"ETA (\d+)h(\d+)m(\d+)s", text)
+    if not values:
+        return 0
+    h, m, s = (int(v) for v in values[-1])
+    return h * 3600 + m * 60 + s
+
+
+def disc_tools(settings):
+    """Find both containers and how to reach each one's files. Raises with a plain reason."""
+    makemkv = find_disc_container(settings["makemkv_container"], "makemkv")
+    if not makemkv:
+        raise RuntimeError("No MakeMKV container found. Install one, or choose it on the Disc ripping page.")
+    if not makemkv["running"]:
+        raise RuntimeError(f"{makemkv['name']} isn't running.")
+    tools = {"makemkv": makemkv["name"], "makemkv_info": container_info(makemkv["id"])}
+    tools["makemkv_user"] = exec_user(tools["makemkv_info"])
+    if settings["disc_encode"]:
+        handbrake = find_disc_container(settings["handbrake_container"], "handbrake")
+        if not handbrake:
+            raise RuntimeError("No HandBrake container found. Install one, choose it on the Disc ripping page, "
+                               "or turn off encoding.")
+        if not handbrake["running"]:
+            raise RuntimeError(f"{handbrake['name']} isn't running.")
+        tools["handbrake"] = handbrake["name"]
+        tools["handbrake_info"] = container_info(handbrake["id"])
+        tools["handbrake_user"] = exec_user(tools["handbrake_info"])
+    return tools
+
+
+def job_paths(job, tools):
+    """Where everything lives for this job, in each container's own terms."""
+    mk_mounts = container_mounts(tools["makemkv_info"])
+    output = next((dest for _, dest in mk_mounts if dest.rstrip("/") == "/output"), None)
+    if not output:
+        raise RuntimeError(f"{tools['makemkv']} has no /output folder to rip into.")
+    rip_in_makemkv = f"/output/mm-{job['id']}"
+    rip_on_host = path_to_host(mk_mounts, rip_in_makemkv)
+    mine = own_mounts()
+    rip_here = path_in_container(mine, rip_on_host)
+    if not rip_here:
+        raise RuntimeError(f"Media Manager can't see {tools['makemkv']}'s rip folder ({rip_on_host}). "
+                           "Keep it inside the share Media Manager uses, for example Movies/Raw.")
+    paths = {"rip_makemkv": rip_in_makemkv, "rip_host": rip_on_host, "rip_here": rip_here,
+             "encoded_here": f"{rip_here}/encoded"}
+    if "handbrake" in tools:
+        hb_mounts = container_mounts(tools["handbrake_info"])
+        rip_handbrake = path_in_container(hb_mounts, rip_on_host)
+        if not rip_handbrake:
+            raise RuntimeError(f"{tools['handbrake']} can't see the rip folder ({rip_on_host}). "
+                               "Map a folder that contains it, for example /mnt/user.")
+        paths["rip_handbrake"] = rip_handbrake
+    return paths
+
+
+def new_disc_job(settings, match, kind, titles, season, first_episode):
+    record = ensure_in_library(settings, match)
+    title, year = record.get("title", "Disc"), record.get("year") or ""
+    name = disc_file_name(f"{title} ({year})" if year and kind == "movie" else title)
+    files = []
+    for number, index in enumerate(titles):
+        source = next(t for t in DISC["titles"] if t["index"] == index)
+        quality = quality_name(source)
+        if kind == "movie":
+            files.append({"title": index, "name": f"{name} {quality}", "height": title_height(source),
+                          "file": source.get("file", "")})
+        else:
+            episode = first_episode + number
+            files.append({"title": index, "name": f"{name} - S{season:02d}E{episode:02d} {quality}",
+                          "height": title_height(source), "file": source.get("file", "")})
+    folder = name if kind == "movie" else disc_file_name(f"{name} - S{season:02d} Disc")
+    job = {"id": secrets.token_hex(4), "created": time.time(), "updated": time.time(), "state": "waiting",
+           "kind": kind, "title": title, "year": year, "label": DISC["label"], "drive": DISC["drive"],
+           "folder": folder, "files": files, "done_rips": [], "done_encodes": [], "progress": 0.0,
+           "message": "Waiting for the drive.", "eta": 0}
+    with DISC_LOCK:
+        DISC_JOBS.append(job)
+    save_disc_jobs()
+    log(f"DISCS: Queued {title} from {DISC['label'] or 'the disc'} ({len(files)} title(s)).")
+    return job
+
+
+def advance_rip(job, settings, tools, paths):
+    if job.get("step"):
+        finished, code, tail = poll_step(job)
+        current = job["files"][len(job["done_rips"])]
+        if not finished:
+            progress = makemkv_progress(tail)
+            done = len(job["done_rips"])
+            if progress is not None:
+                overall = (done + progress / 100) / len(job["files"]) * 100
+                disc_job_update(job, progress=round(overall, 1),
+                                message=f"Ripping {done + 1} of {len(job['files'])}" if len(job["files"]) > 1 else "Ripping")
+            return
+        job.pop("step", None)
+        rip_dir = Path(paths["rip_here"])
+        made = [rip_dir / current["file"]] if current.get("file") and (rip_dir / current["file"]).exists() else \
+            sorted(rip_dir.glob(f"*_t{current['title']:02d}*.mkv"))
+        if code != 0 or not made:
+            raise RuntimeError("MakeMKV couldn't rip the disc: " + makemkv_error(tail))
+        current["rip"] = made[-1].name
+        job["done_rips"].append(current["title"])
+        disc_job_update(job)
+        if len(job["done_rips"]) == len(job["files"]):
+            if settings["disc_eject"]:
+                try:
+                    docker_exec(tools["makemkv"], ["eject", DISC.get("device") or "/dev/sr0"], timeout=30)
+                except Exception:
+                    pass
+            disc_job_update(job, state="ripped", progress=100.0, message="Ripped. Waiting to encode.")
+            log(f"DISCS: Ripped {job['title']}.")
+            return
+    Path(paths["rip_here"]).mkdir(parents=True, exist_ok=True)
+    current = job["files"][len(job["done_rips"])]
+    start_step(job, tools["makemkv"], tools["makemkv_user"],
+               [MAKEMKVCON, "-r", "--progress=-same", "mkv", f"disc:{int(job['drive'] or 0)}",
+                str(current["title"]), paths["rip_makemkv"]], "rip")
+    disc_job_update(job, state="ripping", message="Starting the rip…")
+
+
+def encoder_for(settings, height):
+    encoder = settings["disc_encoder"]
+    if height > 1080 and encoder in ("nvenc_h265", "x265"):
+        encoder += "_10bit"   # keep 4K HDR's 10-bit colour
+    return encoder
+
+
+def advance_encode(job, settings, tools, paths):
+    target = Path(paths["encoded_here"]) / job["folder"]
+    if job.get("step"):
+        finished, code, tail = poll_step(job)
+        current = job["files"][len(job["done_encodes"])]
+        if not finished:
+            progress = handbrake_progress(tail)
+            done = len(job["done_encodes"])
+            if progress is not None:
+                overall = (done + progress / 100) / len(job["files"]) * 100
+                disc_job_update(job, progress=round(overall, 1), eta=handbrake_eta(tail),
+                                message=f"Encoding {done + 1} of {len(job['files'])}" if len(job["files"]) > 1 else "Encoding")
+            return
+        job.pop("step", None)
+        out = target / f"{current['name']}.mkv.part"
+        if code != 0 or not out.exists() or out.stat().st_size == 0:
+            lines = [line for line in tail.replace("\r", "\n").splitlines() if line.strip()]
+            raise RuntimeError("HandBrake couldn't encode it: " + (lines[-1][:200] if lines else "no output"))
+        out.rename(target / f"{current['name']}.mkv")
+        job["done_encodes"].append(current["title"])
+        disc_job_update(job)
+        if len(job["done_encodes"]) == len(job["files"]):
+            disc_job_update(job, state="encoded", progress=100.0, eta=0, message="Encoded.")
+            return
+    target.mkdir(parents=True, exist_ok=True)
+    current = job["files"][len(job["done_encodes"])]
+    source = f"{paths['rip_handbrake']}/{current['rip']}"
+    output = path_in_container(container_mounts(tools["handbrake_info"]),
+                               path_to_host(own_mounts(), str(target / f"{current['name']}.mkv.part")) or "")
+    if not output:
+        raise RuntimeError(f"{tools['handbrake']} can't see the folder to write the encode to ({target}).")
+    start_step(job, tools["handbrake"], tools["handbrake_user"], [
+        HANDBRAKECLI, "-i", source, "-o", output, "--format", "av_mkv",
+        "-e", encoder_for(settings, current.get("height", 0)), "-q", str(settings["disc_quality"]),
+        "--encoder-preset", "slow", "--all-audio", "--aencoder", "copy", "--audio-fallback", "ac3",
+        "--all-subtitles", "--markers"], "encode")
+    disc_job_update(job, state="encoding", message="Starting the encode…")
+
+
+def hand_off(job, settings, paths):
+    """Move the finished folder into the completed-downloads folder, where the usual checks pick it up."""
+    category = "Movies" if job["kind"] == "movie" else "TV"
+    destination_root = INPUT / category
+    destination_root.mkdir(parents=True, exist_ok=True)
+    destination = destination_root / job["folder"]
+    count = 2
+    while destination.exists():
+        destination = destination_root / f"{job['folder']} ({count})"
+        count += 1
+    if settings["disc_encode"]:
+        shutil.move(str(Path(paths["encoded_here"]) / job["folder"]), str(destination))
+    else:
+        destination.mkdir()
+        for item in job["files"]:
+            shutil.move(str(Path(paths["rip_here"]) / item["rip"]), str(destination / f"{item['name']}.mkv"))
+    if not settings["disc_keep_rips"] or not settings["disc_encode"]:
+        shutil.rmtree(paths["rip_here"], ignore_errors=True)
+    else:
+        shutil.rmtree(paths["encoded_here"], ignore_errors=True)
+    disc_job_update(job, state="done", progress=100.0, message=f"Handed to the usual checks as {category}/{destination.name}.")
+    log(f"DISCS: {job['title']} is ready; checking it like a download ({category}/{destination.name}).")
+    notify("Disc ready", f"{job['title']} was ripped and is being checked and imported.", "normal")
+
+
+def fail_disc_job(job, reason):
+    job.pop("step", None)
+    disc_job_update(job, state="failed", message=str(reason)[:300], eta=0)
+    log(f"ERROR DISCS: {job['title']}: {reason}")
+    notify("Disc rip failed", f"{job['title']}: {reason}", "warning")
+
+
+def advance_disc_jobs(settings):
+    with DISC_LOCK:
+        jobs = [job for job in DISC_JOBS if job["state"] in ACTIVE_DISC_STATES]
+    if not jobs:
+        return
+    try:
+        tools = disc_tools(settings)
+    except Exception as exc:
+        for job in jobs:
+            if job.get("message") != str(exc):
+                disc_job_update(job, message=f"Paused: {exc}")
+        return
+    ripping = next((job for job in jobs if job["state"] == "ripping"), None)
+    encoding = next((job for job in jobs if job["state"] == "encoding"), None)
+    for job in jobs:
+        try:
+            paths = job_paths(job, tools)
+            if job["state"] == "ripping" or (job["state"] == "waiting" and not ripping):
+                ripping = ripping or job
+                advance_rip(job, settings, tools, paths)
+            elif job["state"] == "ripped" and not settings["disc_encode"]:
+                hand_off(job, settings, paths)
+            elif job["state"] == "encoding" or (job["state"] == "ripped" and not encoding):
+                encoding = encoding or job
+                advance_encode(job, settings, tools, paths)
+            elif job["state"] == "encoded":
+                hand_off(job, settings, paths)
+        except Exception as exc:
+            fail_disc_job(job, exc)
+
+
+def cancel_disc_job(job_id):
+    with DISC_LOCK:
+        job = next((j for j in DISC_JOBS if j["id"] == job_id), None)
+    if not job:
+        raise ValueError("That disc job isn't there any more.")
+    if job["state"] in ACTIVE_DISC_STATES:
+        stop_step(job)
+        job.pop("step", None)
+        disc_job_update(job, state="cancelled", message="Cancelled.", eta=0)
+        log(f"DISCS: Cancelled {job['title']}.")
+        return f"Cancelled {job['title']}."
+    with DISC_LOCK:
+        DISC_JOBS.remove(job)
+    save_disc_jobs()
+    return f"Removed {job['title']} from the list."
+
+
+# --- Drive watching -------------------------------------------------------
+
+def set_disc(**changes):
+    with DISC_LOCK:
+        DISC.update(changes)
+
+
+def read_disc(settings, tools, drive):
+    """Read the titles (slow: up to a few minutes), then pick what to rip and suggest a match."""
+    try:
+        drives, titles, messages = read_disc_titles(tools["makemkv"], tools["makemkv_user"], drive["index"])
+        if not titles:
+            reason = next((m for m in reversed(messages) if "fail" in m.lower() or "can't" in m.lower()), "")
+            set_disc(state="error", message=f"MakeMKV couldn't read the disc. {reason}".strip())
+            return
+        kind, pick, look_alikes = pick_titles(titles)
+        set_disc(state="ready", titles=titles, kind=kind, pick=pick, look_alikes=look_alikes, discdb="",
+                 message="")
+        term = label_search_term(drive["label"])
+        suggestions = []
+        if term:
+            try:
+                suggestions = disc_lookup(settings, term, kind)
+            except Exception as exc:
+                set_disc(message=f"Couldn't search {'Radarr' if kind == 'movie' else 'Sonarr'}: {service_error_text(exc)}")
+        set_disc(suggestions=suggestions, search=term)
+        log(f"DISCS: Read {drive['label'] or 'a disc'}: {len(titles)} title(s).")
+        if look_alikes and suggestions and settings["disc_use_discdb"]:
+            match_discdb(suggestions[0]["key"])
+    except Exception as exc:
+        set_disc(state="error", message=f"Couldn't read the disc: {exc}")
+
+
+def match_discdb(key):
+    """For discs with look-alike titles, ask TheDiscDB which one is the real movie."""
+    with DISC_LOCK:
+        match = DISC_MATCHES.get(key)
+        titles = list(DISC["titles"])
+    if not match or match["kind"] != "movie":
+        return
+    record = match["record"]
+    try:
+        found = discdb_pick(titles, record.get("title", ""), record.get("year") or "")
+    except Exception as exc:
+        set_disc(discdb=f"Couldn't reach TheDiscDB ({str(exc)[:80]}). Choose the title yourself.")
+        return
+    if found:
+        set_disc(pick=[found["index"]],
+                 discdb=f"TheDiscDB knows this disc: the movie is title {found['index']} ({found['playlist']}).")
+    else:
+        set_disc(discdb="TheDiscDB doesn't list this edition of the disc. Choose the title yourself, "
+                        "for example from the MakeMKV forum's list for this release.")
+
+
+def watch_drive(settings):
+    reader = DISC_READ_THREAD["thread"]
+    if reader is not None and getattr(reader, "is_alive", lambda: False)():
+        return
+    with DISC_LOCK:
+        busy = any(job["state"] in ("waiting", "ripping") for job in DISC_JOBS)
+    if busy:
+        return
+    try:
+        tools = disc_tools(dict(settings, disc_encode=False))
+        drives, messages = makemkv_drives(tools["makemkv"], tools["makemkv_user"])
+    except Exception as exc:
+        set_disc(state="unavailable", message=str(exc)[:300])
+        return
+    if not drives:
+        reason = next((m for m in messages if "optical" in m.lower()), "No drive found.")
+        set_disc(state="no-drive", message=f"{tools['makemkv']}: {reason}", titles=[], suggestions=[])
+        return
+    drive = next((d for d in drives if d["has_disc"]), None)
+    if not drive:
+        set_disc(state="empty", message="", label="", device=drives[0]["device"], drive=drives[0]["index"],
+                 titles=[], pick=[], suggestions=[], look_alikes=0, discdb="", drive_name=drives[0]["drive"])
+        return
+    with DISC_LOCK:
+        same = DISC["label"] == drive["label"] and DISC["state"] in ("ready", "reading", "error")
+    if same:
+        return
+    set_disc(state="reading", label=drive["label"], device=drive["device"], drive=drive["index"],
+             drive_name=drive["drive"], titles=[], pick=[], suggestions=[], look_alikes=0, discdb="",
+             message="Reading the disc. Blu-rays take a minute or two.")
+    thread = threading.Thread(target=read_disc, args=(settings, tools, drive), name="disc-reader", daemon=True)
+    DISC_READ_THREAD["thread"] = thread
+    thread.start()
+
+
+def disc_worker():
+    last_poll = 0.0
+    while True:
+        settings = disc_settings()
+        try:
+            if settings["discs_enabled"]:
+                advance_disc_jobs(settings)
+                if time.time() - last_poll >= DISC_DRIVE_POLL_SECONDS:
+                    last_poll = time.time()
+                    watch_drive(settings)
+            else:
+                set_disc(state="off", message="")
+        except Exception as exc:
+            log(f"DISCS: {exc}")
+        time.sleep(DISC_TICK_SECONDS)
+
+
+def public_disc_state():
+    with DISC_LOCK:
+        disc = {key: DISC.get(key) for key in ("state", "message", "label", "kind", "pick", "look_alikes", "discdb",
+                                                 "suggestions", "search", "drive_name")}
+        disc["titles"] = [{key: t[key] for key in ("index", "name", "chapters", "seconds", "size_text", "playlist",
+                                                   "resolution")} for t in DISC["titles"]]
+        jobs = [{key: job.get(key) for key in ("id", "state", "kind", "title", "year", "label", "progress", "message",
+                                              "eta", "created", "updated")} | {"count": len(job["files"])}
+                for job in reversed(DISC_JOBS)]
+    return {"disc": disc, "jobs": jobs[:20]}
+
+
+def start_disc_rip(settings, payload):
+    with DISC_LOCK:
+        match = DISC_MATCHES.get(str(payload.get("match", "")))
+        state = DISC["state"]
+        known = {t["index"] for t in DISC["titles"]}
+    if state != "ready":
+        raise ValueError("Wait until the disc has been read.")
+    if not match:
+        raise ValueError("Choose what this disc is first.")
+    kind = match["kind"]
+    titles = payload.get("titles")
+    if not isinstance(titles, list) or not titles or any(not isinstance(t, int) or t not in known for t in titles):
+        raise ValueError("Tick at least one title to rip.")
+    if kind == "movie" and len(titles) != 1:
+        raise ValueError("Tick one title for a movie.")
+    season, episode = 1, 1
+    if kind == "tv":
+        try:
+            season, episode = int(payload.get("season", 1)), int(payload.get("episode", 1))
+        except (TypeError, ValueError):
+            raise ValueError("Season and first episode must be numbers.")
+        if not (0 <= season <= 100 and 1 <= episode <= 999):
+            raise ValueError("Season or first episode is out of range.")
+    with DISC_LOCK:
+        if any(job["state"] in ("waiting", "ripping") and job.get("label") == DISC["label"] for job in DISC_JOBS):
+            raise ValueError("This disc is already being ripped.")
+    job = new_disc_job(settings, match, kind, sorted(titles), season, episode)
+    return f"Ripping {job['title']}. You can follow it below."
+
+
 INCOMPLETE_SUFFIXES = (".!qb", ".part", ".!ut", ".crdownload", ".tmp")
 UNSURE_SETTLE_SECONDS = 30 * 60
 BUSY_STATES = {"postProcessing", "checkingDL", "checkingUP", "checkingResumeData", "moving", "metaDL",
@@ -5147,6 +6040,7 @@ def main():
     vpn_thread.start()
 
     threading.Thread(target=download_tracker_worker, name="download-tracker", daemon=True).start()
+    threading.Thread(target=disc_worker, name="discs", daemon=True).start()
 
     while True:
         try:

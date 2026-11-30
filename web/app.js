@@ -27,7 +27,16 @@ const settingNames = [
   "transmission_url", "transmission_username", "transmission_password", "deluge_url", "deluge_password",
   "sabnzbd_url", "sabnzbd_api_key", "nzbget_url", "nzbget_username", "nzbget_password",
   "jellyfin_url", "jellyfin_api_key", "overseerr_url", "overseerr_api_key",
+  "makemkv_container", "handbrake_container", "disc_encoder", "disc_quality",
 ];
+const DISC_TOGGLES = ["discs_enabled", "disc_encode", "disc_keep_rips", "disc_eject", "disc_use_discdb"];
+let discConfigContainers = { makemkv_container: "", handbrake_container: "" };
+let discsTimer = null;
+let discSignature = "";
+let discMatch = null;
+let discChecked = new Set();
+let discResults = [];
+let discLookAlikes = 0;
 
 // Saved passwords, keys and tokens: never sent back to the page, only "saved or not".
 const PASSWORD_LABELS = ["Password saved", "No password saved"];
@@ -47,6 +56,16 @@ const SECRETS = [
 ];
 
 const pages = {
+  discs: {
+    kicker: "OVERVIEW / DISCS",
+    title: "Discs",
+    description: "Put a disc in, check what it is, and rip it. Encoding, checking and importing happen on their own.",
+  },
+  "disc-setup": {
+    kicker: "SETUP / DISC RIPPING",
+    title: "Disc ripping",
+    description: "Connect MakeMKV and HandBrake so discs can be ripped from Media Manager.",
+  },
   dashboard: {
     kicker: "OVERVIEW / DASHBOARD",
     title: "Dashboard",
@@ -163,6 +182,7 @@ function formSettings() {
   );
   for (const [, field] of SECRETS) values["clear_" + field] = form.elements["clear_" + field].checked;
   values.notify_ready = form.elements.notify_ready.checked;
+  for (const name of DISC_TOGGLES) values[name] = form.elements[name].checked;
   return values;
 }
 
@@ -248,6 +268,11 @@ function showPage(name) {
   if (name === "downloads") {
     loadDownloads();
     downloadsTimer = window.setInterval(loadDownloads, 5000);
+  }
+  window.clearInterval(discsTimer);
+  if (name === "discs") {
+    loadDiscs();
+    discsTimer = window.setInterval(loadDiscs, 3000);
   }
   if (name === "vpn-guard") {
     loadVpnData();
@@ -449,6 +474,25 @@ function updateCheckTargetNote() {
   document.querySelector("#vpn-check-note-self").hidden = !self;
 }
 
+function renderDiscContainers() {
+  for (const [id, name] of [["#makemkv-container", "makemkv_container"], ["#handbrake-container", "handbrake_container"]]) {
+    const select = document.querySelector(id);
+    const current = select.dataset.ready ? select.value : discConfigContainers[name];
+    select.replaceChildren();
+    const add = (value, text) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    };
+    add("", "Automatic (finds it by name)");
+    for (const item of vpnContainers) add(item.name, item.name + (item.running ? "" : " · stopped"));
+    if (current && !vpnContainers.some((item) => item.name === current)) add(current, current + " (not found)");
+    select.value = current;
+    select.dataset.ready = "true";
+  }
+}
+
 function renderHomeSource() {
   const select = document.querySelector("#vpn-home-ip-source");
   const current = select.dataset.ready ? select.value : vpnConfigHomeSource;
@@ -504,6 +548,7 @@ function renderVpnContainers(containers) {
   monitorSelect.value = currentMonitor;
   updateCheckTargetNote();
   renderHomeSource();
+  renderDiscContainers();
 
   const list = document.querySelector("#vpn-shutdown-list");
   list.replaceChildren();
@@ -751,6 +796,10 @@ function fillSettings(settings) {
   form.elements.notify_ready.checked = settings.notify_ready !== false;
   vpnConfigCheckContainer = settings.vpn_check_container || "";
   vpnConfigHomeSource = settings.vpn_home_ip_source || "";
+  for (const name of DISC_TOGGLES) form.elements[name].checked = Boolean(settings[name]);
+  discConfigContainers = { makemkv_container: settings.makemkv_container || "", handbrake_container: settings.handbrake_container || "" };
+  for (const id of ["#makemkv-container", "#handbrake-container"]) delete document.querySelector(id).dataset.ready;
+  renderDiscContainers();
   delete document.querySelector("#vpn-home-ip-source").dataset.ready;
   renderHomeSource();
   vpnConfigContainers = Array.isArray(settings.vpn_shutdown_containers) ? [...settings.vpn_shutdown_containers] : [];
@@ -1376,3 +1425,244 @@ for (const button of document.querySelectorAll("[data-go-page]")) {
 
 showPage("dashboard");
 loadSettings().then(checkSavedSetup);
+
+// --- Discs ---------------------------------------------------------------
+
+function clockText(seconds) {
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function discStatusText(data) {
+  const disc = data.disc;
+  if (!data.enabled) return "Disc ripping is off. Turn it on under Disc ripping.";
+  if (disc.state === "empty") return "No disc in the drive. Put one in and it's read automatically.";
+  if (disc.state === "reading") return "Reading the disc. Blu-rays take a minute or two.";
+  if (disc.state === "ready") return `${disc.titles.length} titles on the disc.` + (disc.message ? " " + disc.message : "");
+  if (disc.state === "off") return "Starting…";
+  return disc.message || "Checking the drive…";
+}
+
+function renderDiscMatches(results) {
+  const box = document.querySelector("#disc-matches");
+  box.replaceChildren();
+  if (!results.length) {
+    box.append(createTextElement("p", "disc-empty", "No matches yet. Search for the title below."));
+    return;
+  }
+  for (const item of results) {
+    const label = document.createElement("label");
+    label.className = "vpn-container-choice disc-match";
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "disc-match";
+    input.value = item.key;
+    input.checked = Boolean(discMatch && discMatch.key === item.key);
+    input.addEventListener("change", () => chooseDiscMatch(item));
+    const name = createTextElement("span", "", item.title + (item.year ? ` (${item.year})` : ""));
+    const kind = createTextElement("small", "", (item.kind === "tv" ? "TV · Sonarr" : "Movie · Radarr")
+      + (item.in_library ? " · in your library" : " · will be added"));
+    label.append(input, name, kind);
+    box.append(label);
+  }
+}
+
+async function chooseDiscMatch(item) {
+  discMatch = item;
+  document.querySelector("#disc-tv").hidden = item.kind !== "tv";
+  if (item.kind === "movie" && discLookAlikes) {
+    try {
+      const data = await requestJSON("/api/discs/discdb", { match: item.key });
+      discChecked = new Set(data.disc.pick || []);
+      renderDiscTitles(data.disc);
+    } catch (error) { /* keep the current choice */ }
+  }
+}
+
+function renderDiscTitles(disc) {
+  discLookAlikes = disc.look_alikes || 0;
+  const note = document.querySelector("#disc-note");
+  const lines = [];
+  if (disc.look_alikes) {
+    lines.push(`This disc hides the movie among ${disc.look_alikes} look-alike titles. Only one plays the film in the right order.`);
+  }
+  if (disc.discdb) lines.push(disc.discdb);
+  note.textContent = lines.join(" ");
+  note.hidden = !lines.length;
+  note.classList.toggle("disc-note-warning", Boolean(disc.look_alikes) && !discChecked.size);
+
+  const body = document.querySelector("#disc-titles");
+  body.replaceChildren();
+  const longest = Math.max(0, ...disc.titles.map((t) => t.seconds));
+  for (const title of disc.titles) {
+    const row = document.createElement("tr");
+    if (discChecked.has(title.index)) row.className = "disc-picked";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = discChecked.has(title.index);
+    box.setAttribute("aria-label", `Rip title ${title.index}`);
+    box.addEventListener("change", () => {
+      if (box.checked) {
+        if (!discMatch || discMatch.kind === "movie") discChecked.clear();
+        discChecked.add(title.index);
+      } else discChecked.delete(title.index);
+      renderDiscTitles(disc);
+    });
+    const cell = document.createElement("td");
+    cell.append(box);
+    row.append(cell);
+    for (const text of [String(title.index), clockText(title.seconds) + (title.seconds === longest ? " · longest" : ""),
+      title.size_text, String(title.chapters), title.playlist, title.resolution]) {
+      row.append(createTextElement("td", "", text || "—"));
+    }
+    body.append(row);
+  }
+}
+
+function renderDiscJob(job) {
+  const active = ["waiting", "ripping", "ripped", "encoding", "encoded"].includes(job.state);
+  const level = { failed: "error", cancelled: "waiting", done: "done" }[job.state] || "working";
+  const card = document.createElement("article");
+  card.className = "download-card level-" + level;
+  const head = document.createElement("div");
+  head.className = "download-head";
+  const titles = document.createElement("div");
+  titles.className = "download-titles";
+  titles.append(createTextElement("strong", "download-title", job.title + (job.year ? ` (${job.year})` : "")));
+  const what = [job.kind === "tv" ? `${job.count} episodes` : "Movie", job.label, formattedDate(new Date(job.created * 1000))]
+    .filter(Boolean).join(" · ");
+  titles.append(createTextElement("small", "download-meta", what));
+  if (job.message) titles.append(createTextElement("small", "download-meta disc-job-message", job.message));
+  head.append(titles);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "button button-quiet";
+  button.textContent = active ? "Cancel" : "Remove";
+  button.addEventListener("click", async () => {
+    if (active && !window.confirm(`Cancel ${job.title}? Anything already ripped stays in the rips folder.`)) return;
+    try {
+      showToast((await requestJSON("/api/discs/cancel", { job: job.id })).message, true);
+      loadDiscs();
+    } catch (error) { showToast(error.message, false); }
+  });
+  head.append(button);
+  card.append(head);
+  if (active) {
+    const bar = document.createElement("div");
+    bar.className = "download-bar";
+    const fill = document.createElement("span");
+    fill.style.width = `${job.progress || 0}%`;
+    bar.append(fill);
+    card.append(bar);
+    card.append(createTextElement("small", "download-numbers",
+      [`${Math.floor(job.progress || 0)}%`, formatEta(job.eta)].filter(Boolean).join(" · ")));
+  }
+  return card;
+}
+
+async function loadDiscs() {
+  if (activePage !== "discs") return;
+  try {
+    const data = await requestJSON("/api/discs");
+    const disc = data.disc;
+    document.querySelector("#disc-heading").textContent = ["ready", "reading"].includes(disc.state)
+      ? (disc.label || "Disc") : (disc.drive_name || "Disc drive");
+    document.querySelector("#disc-status").textContent = discStatusText(data);
+    const dot = document.querySelector("#discs-nav-status");
+    dot.className = "nav-status" + (disc.state === "ready" ? " vpn-waiting"
+      : ["error", "unavailable", "no-drive"].includes(disc.state) ? " vpn-warning" : "");
+
+    document.querySelector("#disc-panel").hidden = disc.state !== "ready";
+    const note = document.querySelector("#disc-note");
+    const sig = [disc.state, disc.label, disc.titles.length].join("|");
+    if (disc.state === "ready" && sig !== discSignature) {
+      discSignature = sig;
+      discResults = disc.suggestions || [];
+      discMatch = discResults[0] || null;
+      discChecked = new Set(disc.pick || []);
+      document.querySelector("#disc-kind").value = disc.kind || "movie";
+      document.querySelector("#disc-term").value = disc.search || "";
+      document.querySelector("#disc-tv").hidden = !(discMatch ? discMatch.kind === "tv" : disc.kind === "tv");
+      document.querySelector("#disc-rip-result").textContent = "";
+      renderDiscMatches(discResults);
+      renderDiscTitles(disc);
+    } else if (disc.state === "ready" && (disc.discdb || "") !== (note.dataset.discdb || "")) {
+      if (!discChecked.size) discChecked = new Set(disc.pick || []);
+      renderDiscTitles(disc);
+    }
+    note.dataset.discdb = disc.discdb || "";
+    if (disc.state !== "ready") discSignature = "";
+
+    document.querySelector("#disc-jobs").replaceChildren(...data.jobs.map(renderDiscJob));
+    document.querySelector("#disc-jobs-heading").hidden = !data.jobs.length;
+  } catch (error) {
+    document.querySelector("#disc-status").textContent = error.message;
+  }
+}
+
+document.querySelector("#disc-search").addEventListener("click", async () => {
+  const button = document.querySelector("#disc-search");
+  button.disabled = true;
+  try {
+    const data = await requestJSON("/api/discs/search", {
+      term: document.querySelector("#disc-term").value, kind: document.querySelector("#disc-kind").value,
+    });
+    discResults = data.results;
+    discMatch = null;
+    renderDiscMatches(discResults);
+    if (!discResults.length) showToast("Nothing found. Try fewer words.", false);
+  } catch (error) {
+    showToast(error.message, false);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#disc-term").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    document.querySelector("#disc-search").click();
+  }
+});
+
+document.querySelector("#disc-rip").addEventListener("click", async () => {
+  const result = document.querySelector("#disc-rip-result");
+  if (!discMatch) {
+    setResult(result, "Choose what this disc is first.", "error");
+    return;
+  }
+  const button = document.querySelector("#disc-rip");
+  button.disabled = true;
+  setResult(result, "Starting…");
+  try {
+    const data = await requestJSON("/api/discs/rip", {
+      match: discMatch.key, titles: Array.from(discChecked).sort((a, b) => a - b),
+      season: Number(document.querySelector("#disc-season").value),
+      episode: Number(document.querySelector("#disc-episode").value),
+    });
+    setResult(result, data.message, "success");
+    loadDiscs();
+  } catch (error) {
+    setResult(result, error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+for (const [id, url] of [["#disc-reread", "/api/discs/reread"], ["#disc-eject", "/api/discs/eject"]]) {
+  document.querySelector(id).addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      showToast((await requestJSON(url, {})).message, true);
+      discSignature = "";
+      loadDiscs();
+    } catch (error) {
+      showToast(error.message, false);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}

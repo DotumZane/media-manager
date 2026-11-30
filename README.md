@@ -19,6 +19,7 @@ It runs as a single Docker container on Unraid and is set up from its own web pa
 - [Setup, step by step](#setup-step-by-step)
 - [Using it](#using-it)
 - [VPN Guard](#vpn-guard)
+- [Ripping discs](#ripping-discs)
 - [Notifications and health](#notifications-and-health)
 - [Updating](#updating)
 - [Troubleshooting](#troubleshooting)
@@ -37,6 +38,7 @@ It runs as a single Docker container on Unraid and is set up from its own web pa
 | Requests | **Overseerr**, **Jellyseerr**, **Pulsarr** | Optional: shows who asked for what, and requests not found yet |
 | Indexers | **Prowlarr** | Optional: warns when indexers are failing |
 | Notifications | **Unraid** notifications | Optional: needs the Docker socket |
+| Disc ripping | **MakeMKV** and **HandBrake** containers | Optional: rip DVDs and Blu-rays from the Discs page; needs the Docker socket |
 
 Any download client works for the checking and importing, since Media Manager watches the download folder. Connecting it only adds the live details.
 
@@ -372,6 +374,31 @@ To compare, VPN Guard needs your home IP, which it looks up every 5 minutes. **L
 - You can pick a specific host-network container instead. It needs `curl` or `wget`.
 - If there's no such container, or **A temporary helper container** is chosen, VPN Guard runs a helper from its own image for about a second, named `media-manager-ipcheck-…`. It removes itself, and any left behind when Docker is slow are cleaned up automatically.
 
+## Ripping discs
+
+Put a DVD or Blu-ray in, confirm what it is, and Media Manager rips it with MakeMKV, shrinks it with HandBrake, then checks and imports it exactly like a download. Everything stays in your media share: rips go to MakeMKV's output folder (for example `Movies/Raw`), and the finished file goes into your completed-downloads folder for the usual ClamAV, ffprobe and Radarr/Sonarr import.
+
+### What you need
+
+- A **MakeMKV** container, for example jlesage's. Pass the drive to it as two devices, `/dev/srX` and the matching `/dev/sgX` (`lsscsi -g` in the Unraid terminal shows both). Map its `/output` to a folder inside the share Media Manager uses, such as `/mnt/user/Movies/Raw`.
+- A **HandBrake** container, optional. For an NVIDIA card use an NVENC build, such as `zocker160/handbrake-nvenc`, with `--runtime=nvidia` and your card's UUID in `NVIDIA_VISIBLE_DEVICES`. It must be able to see the rips folder, for example by mapping `/mnt/user` to `/storage`. Point its own watch folder somewhere unused, so it doesn't encode rips by itself as well.
+- The Docker socket mapped into Media Manager (as for VPN Guard).
+
+Then open **Disc ripping** under Setup, turn it on and save. **Automatic** finds both containers by name. Media Manager runs the tools as each container's own user, so the files belong to `nobody:users` and MakeMKV can use the drive and its saved key.
+
+### Ripping a disc
+
+1. Put a disc in. The **Discs** page reads it within a few seconds (a Blu-ray takes a minute or two) and lists its titles.
+2. **What is it?** Media Manager searches Radarr or Sonarr using the disc's name. Pick the right match, or search yourself. Movies that aren't in Radarr yet are added (without a search) so the rip can be imported.
+3. **Which titles?** For a movie, the main feature is ticked. For a TV disc, the episode-length titles are ticked (a "play all" title is skipped); set the season and the first episode on the disc.
+4. Click **Rip**. Progress shows on the page. The disc ejects when the rip is done, so you can put in the next one while the last one encodes.
+
+Some Blu-rays hide the movie among dozens of look-alike titles of the same length. Media Manager then asks [TheDiscDB](https://thediscdb.com), a free community database, which one is real; only the movie's name is sent. If TheDiscDB doesn't know that edition, nothing is ticked and the page asks you to choose, rather than guess.
+
+Encoding keeps every audio track untouched, every subtitle and the chapters. 4K discs always use 10-bit H.265 to keep HDR. Files are named like `Klaus (2019) Bluray-1080p.mkv` or `The Office - S02E07 Bluray-1080p.mkv`, so Radarr and Sonarr recognise them.
+
+If a rip or encode fails, the job shows why and you get a notification. Rips and encodes run inside their containers, so they carry on if Media Manager restarts.
+
 ## Notifications and health
 
 ### Unraid notifications
@@ -491,6 +518,7 @@ Still stuck? [Open an issue](https://github.com/DotumZane/media-manager/issues) 
 | VPN stable for (auto-restart) | 10 min | 1–1440 |
 | Notify when a problem lasts | 15 min | 1–1440 |
 | Warn when free space drops below | 50 GB | 0 (off)–1000000 |
+| Disc encode quality | 22 | 0–51 (lower is better and bigger) |
 
 Settings are stored in `/state/config.json` and history in `/state/validator.db`, inside your Appdata folder.
 
@@ -509,8 +537,8 @@ Most settings can also be pre-set with environment variables. Anything saved on 
 - API keys, passwords and tokens are stored only in `/state/config.json`, readable by its owner only, and are never sent back to the browser. Leave a key field blank to keep the saved one.
 - Control buttons only send which item and which action. Media Manager looks up the real download itself, so the page can't point an action at anything else.
 - The page uses plain HTTP. Keep it on your home network; for remote access, put it behind a VPN or an HTTPS reverse proxy with its own sign-in.
-- The Docker socket is only needed for VPN Guard and Unraid notifications. Without it, Media Manager can't touch other containers.
-- Media Manager only contacts the services you set up and, for VPN Guard, `api.ipify.org` to look up public IPs. Nothing is sent anywhere else.
+- The Docker socket is only needed for VPN Guard, Unraid notifications and disc ripping. Without it, Media Manager can't touch other containers.
+- Media Manager only contacts the services you set up; for VPN Guard, `api.ipify.org` to look up public IPs; and, for discs with look-alike titles, TheDiscDB's public data on GitHub (only the movie's name is sent). Nothing is sent anywhere else.
 
 ## Development
 
