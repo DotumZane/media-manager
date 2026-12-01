@@ -1898,7 +1898,16 @@ class SetupHandler(BaseHTTPRequestHandler):
                             raise ValueError("Type a title to search for.")
                         self.send_json(200, {"ok": True, "results": disc_lookup(settings, term, kind)})
                     elif path == "/api/discs/discdb":
-                        match_discdb(str(payload.get("match", "")))
+                        key = str(payload.get("match", ""))
+                        if (DISC_MATCHES.get(key) or {}).get("kind") == "tv":
+                            if settings["disc_use_discdb"]:
+                                match_discdb_tv(key)
+                                with DISC_LOCK:
+                                    disc = {field: DISC.get(field) for field in DISC_DECISION_FIELDS}
+                                season, episode, _ = tv_start(disc)
+                                set_disc(season=season, first_episode=episode)
+                        else:
+                            match_discdb(key)
                         self.send_json(200, dict(public_disc_state(), ok=True))
                     elif path == "/api/discs/rip":
                         self.send_json(200, {"ok": True, "message": start_disc_rip(settings, payload)})
@@ -5218,6 +5227,61 @@ def discdb_pick(titles, title, year):
     return matches[0] if len(matches) == 1 else None
 
 
+def discdb_series_discs(title, year):
+    """Every disc TheDiscDB lists for this show, with the episodes on it."""
+    name = re.sub(r"\s*\((us|uk|\d{4})\)$", "", title, flags=re.I)   # Sonarr's "The Office (US)"
+    folder = discdb_folder(name, year)
+    cached = DISCDB_CACHE.get(("series", folder))
+    if cached is not None:
+        return cached
+    found = []
+    base = f"{DISCDB_API}/series/{quote(folder)}"
+    try:
+        releases = json.loads(discdb_get(base))
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        releases = []           # TheDiscDB doesn't list the show
+    for release in releases:
+        if release.get("type") != "dir":
+            continue
+        for item in json.loads(discdb_get(f"{base}/{quote(release['name'])}")):
+            if not item.get("name", "").endswith("-summary.txt"):
+                continue
+            text = discdb_get(f"{DISCDB_RAW}/series/{quote(folder)}/{quote(release['name'])}/{quote(item['name'])}")
+            episodes = []
+            for entry in parse_discdb_summary(text):
+                if entry.get("Type") == "Episode" and entry.get("Season", "").isdigit() and entry.get("Episode", "").isdigit():
+                    episodes.append({"playlist": entry.get("Source file name", ""), "segments": entry.get("Segment Map", ""),
+                                     "seconds": clock_seconds(entry.get("Duration", "")) or 0,
+                                     "season": int(entry["Season"]), "episode": int(entry["Episode"])})
+            if episodes:
+                found.append({"release": release["name"], "disc": item["name"], "episodes": episodes})
+    DISCDB_CACHE[("series", folder)] = found
+    return found
+
+
+def discdb_episodes(titles, title, year):
+    """{title index: [season, episode]} when exactly one way of reading the disc fits TheDiscDB, else {}.
+
+    A TheDiscDB disc fits when each of its episodes is exactly one title here with the same
+    playlist, segment map and length. The same disc in two releases gives the same answer.
+    """
+    answers = []
+    for disc in discdb_series_discs(title, year):
+        mapping = {}
+        for episode in disc["episodes"]:
+            same = [t for t in titles if t["playlist"] == episode["playlist"] and t["segments"] == episode["segments"]
+                    and abs(t["seconds"] - episode["seconds"]) <= 2]
+            if len(same) != 1 or same[0]["index"] in mapping:
+                break
+            mapping[same[0]["index"]] = [episode["season"], episode["episode"]]
+        else:
+            if mapping not in answers:
+                answers.append(mapping)
+    return answers[0] if len(answers) == 1 else {}
+
+
 # --- Identifying ----------------------------------------------------------
 
 def disc_lookup(settings, term, kind):
@@ -5457,7 +5521,7 @@ def job_paths(job, tools):
     return paths
 
 
-def new_disc_job(settings, match, kind, titles, season, first_episode):
+def new_disc_job(settings, match, kind, titles, season, first_episode, numbers=None):
     record = ensure_in_library(settings, match)
     title, year = record.get("title", "Disc"), record.get("year") or ""
     name = disc_file_name(f"{title} ({year})" if year and kind == "movie" else title)
@@ -5469,8 +5533,8 @@ def new_disc_job(settings, match, kind, titles, season, first_episode):
             files.append({"title": index, "name": f"{name} {quality}", "height": title_height(source),
                           "file": source.get("file", "")})
         else:
-            episode = first_episode + number
-            files.append({"title": index, "name": f"{name} - S{season:02d}E{episode:02d} {quality}",
+            this_season, episode = numbers[index] if numbers else (season, first_episode + number)
+            files.append({"title": index, "name": f"{name} - S{this_season:02d}E{episode:02d} {quality}",
                           "height": title_height(source), "file": source.get("file", "")})
     folder = name if kind == "movie" else disc_file_name(f"{name} - S{season:02d} Disc")
     job = {"id": secrets.token_hex(4), "created": time.time(), "updated": time.time(), "state": "waiting",
@@ -5680,7 +5744,7 @@ def read_disc(settings, tools, drive):
             return
         kind, pick, look_alikes = pick_titles(titles)
         set_disc(state="ready", titles=titles, kind=kind, pick=pick, look_alikes=look_alikes, discdb="",
-                 message="")
+                 message="", discdb_episodes={})
         term = label_search_term(drive["label"])
         if kind == "tv" and tv_label(drive["label"])[0]:
             term = tv_label(drive["label"])[0]
@@ -5693,13 +5757,17 @@ def read_disc(settings, tools, drive):
             except Exception as exc:
                 set_disc(message=f"Couldn't search {'Radarr' if kind == 'movie' else 'Sonarr'}: {service_error_text(exc)}")
         set_disc(suggestions=suggestions, search=term)
-        with DISC_LOCK:
-            disc = {key: DISC.get(key) for key in ("kind", "pick", "suggestions", "search", "label")}
-        season, episode, _ = tv_start(disc)
-        set_disc(season=season, first_episode=episode)
         log(f"DISCS: Read {drive['label'] or 'a disc'}: {len(titles)} title(s).")
         if look_alikes and suggestions and settings["disc_use_discdb"]:
             match_discdb(suggestions[0]["key"])
+        if kind == "tv" and settings["disc_use_discdb"]:
+            show = next((s for s in suggestions if plain_words(s["title"]) == plain_words(term)), None)
+            if show:
+                match_discdb_tv(show["key"])
+        with DISC_LOCK:
+            disc = {key: DISC.get(key) for key in DISC_DECISION_FIELDS}
+        season, episode, _ = tv_start(disc)
+        set_disc(season=season, first_episode=episode)
         if settings["disc_auto"] == "media_manager":
             auto_rip(settings, drive["label"])
     except Exception as exc:
@@ -5727,6 +5795,30 @@ def match_discdb(key):
                         "for example from the MakeMKV forum's list for this release.")
 
 
+def match_discdb_tv(key):
+    """Ask TheDiscDB which title is which episode; without an answer, episodes go in title order."""
+    with DISC_LOCK:
+        match = DISC_MATCHES.get(key)
+        titles = list(DISC["titles"])
+    if not match or match["kind"] != "tv":
+        return
+    record = match["record"]
+    set_disc(discdb_episodes={})
+    try:
+        found = discdb_episodes(titles, record.get("title", ""), record.get("year") or "")
+    except Exception as exc:
+        set_disc(discdb=f"Couldn't reach TheDiscDB ({str(exc)[:80]}). Episodes are numbered in title order.")
+        return
+    if not found:
+        set_disc(discdb="TheDiscDB doesn't list this disc. Episodes are numbered in title order; check them.")
+        return
+    order = sorted(found, key=lambda index: found[index])
+    first, last = found[order[0]], found[order[-1]]
+    where = (f"season {first[0]}, episodes {first[1]} to {last[1]}" if first[0] == last[0]
+             else f"S{first[0]:02d}E{first[1]:02d} to S{last[0]:02d}E{last[1]:02d}")
+    set_disc(pick=sorted(found), discdb_episodes=found, discdb=f"TheDiscDB knows this disc: {where}.")
+
+
 def plain_words(text):
     words = re.sub(r"[^a-z0-9]+", " ", str(text).lower()).split()
     return " ".join(words[1:] if words[:1] == ["the"] else words)
@@ -5738,6 +5830,10 @@ def tv_start(disc):
     Disc 1 starts at episode 1; disc 2 carries on after the last episode ripped from disc 1 of
     the same show and season. Season and episode are None when it isn't clear.
     """
+    known = disc.get("discdb_episodes") or {}
+    if known:
+        season, episode = min(known.values())
+        return season, episode, ""
     _, season, number = tv_label(disc.get("label") or "")
     if season is None:
         return None, None, "The disc's name doesn't say which season it is; enter the season and first episode."
@@ -5786,7 +5882,8 @@ def sure_about(disc):
 
 
 def sure_about_tv(disc):
-    if len(disc["pick"]) < 2:
+    known = disc.get("discdb_episodes") or {}
+    if len(disc["pick"]) < (1 if known else 2):
         return None, "It isn't clear which titles are the episodes."
     season, episode, reason = tv_start(disc)
     if episode is None:
@@ -5801,7 +5898,7 @@ def sure_about_tv(disc):
                       else f"The disc's name ({disc['label']}) doesn't clearly match a show in Sonarr.")
     with DISC_LOCK:
         record = (DISC_MATCHES.get(same[0]["key"]) or {}).get("record") or {}
-    last = episode + len(disc["pick"]) - 1
+    last = (max(e for s, e in known.values() if s == season) if known else episode + len(disc["pick"]) - 1)
     total = season_too_short(record, season, last)
     if total:
         return None, (f"Season {season} has {total} episodes, but this disc would be episodes {episode} to {last}; "
@@ -5809,9 +5906,12 @@ def sure_about_tv(disc):
     return same[0]["key"], ""
 
 
+DISC_DECISION_FIELDS = ("kind", "pick", "look_alikes", "suggestions", "search", "label", "discdb_episodes")
+
+
 def auto_rip(settings, label):
     with DISC_LOCK:
-        disc = {key: DISC.get(key) for key in ("kind", "pick", "look_alikes", "suggestions", "search", "label")}
+        disc = {key: DISC.get(key) for key in DISC_DECISION_FIELDS}
     key, reason = sure_about(disc)
     if key:
         try:
@@ -6072,7 +6172,11 @@ def start_disc_rip(settings, payload):
     with DISC_LOCK:
         if any(job["state"] in ("waiting", "ripping") and job.get("label") == DISC["label"] for job in DISC_JOBS):
             raise ValueError("This disc is already being ripped.")
-    job = new_disc_job(settings, match, kind, sorted(titles), season, episode)
+        known = DISC.get("discdb_episodes") or {}
+        # TheDiscDB's numbers, unless you changed the season or first episode on the page
+        numbers = ({t: known[t] for t in titles} if kind == "tv" and known and all(t in known for t in titles)
+                   and (season, episode) == (DISC.get("season"), DISC.get("first_episode")) else None)
+    job = new_disc_job(settings, match, kind, sorted(titles), season, episode, numbers)
     return f"Ripping {job['title']}. You can follow it below."
 
 

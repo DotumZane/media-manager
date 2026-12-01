@@ -395,12 +395,14 @@ Then open **Disc ripping** under Setup, turn it on and save. **Automatic** finds
 
 Some Blu-rays hide the movie among dozens of look-alike titles of the same length. Media Manager then asks [TheDiscDB](https://thediscdb.com), a free community database, which one is real; only the movie's name is sent. If TheDiscDB doesn't know that edition, nothing is ticked and the page asks you to choose, rather than guess.
 
+TV discs often hold episodes out of order, next to bonus features the same length as an episode. For TV discs Media Manager also asks TheDiscDB which title is which episode; only the show's name is sent. When it knows the disc, only the episodes are ticked and each one gets its own episode number, even on disc 3 of a set whose earlier discs weren't ripped here. When it doesn't, episodes are numbered in title order.
+
 ### Automatic ripping
 
 **Automatic ripping** on the Disc ripping page has three choices:
 
 - **Off** (default): Media Manager reads each disc and suggests what to rip; you click **Rip**.
-- **Media Manager rips when it's sure:** put a disc in and walk away. It rips straight away when it's sure which title is the movie and which movie it is (the disc's name matches one movie in Radarr, including names that shorten a series, like `FB_THE_SECRETS_OF_DUMBLEDORE` for *Fantastic Beasts: The Secrets of Dumbledore*). TV discs rip by themselves too when the disc's name gives the show and season, like `THE_OFFICE_S1_D2`: disc 1 starts at episode 1, and each later disc carries on after the episodes ripped from the disc before it. Otherwise it waits on the Discs page and sends a "Disc needs you" notification: TV discs whose name has no season, a later disc whose earlier disc wasn't ripped here, discs with look-alike titles TheDiscDB doesn't know, and names that match more than one movie (Dune 1984 or 2021?).
+- **Media Manager rips when it's sure:** put a disc in and walk away. It rips straight away when it's sure which title is the movie and which movie it is (the disc's name matches one movie in Radarr, including names that shorten a series, like `FB_THE_SECRETS_OF_DUMBLEDORE` for *Fantastic Beasts: The Secrets of Dumbledore*). TV discs rip by themselves too when the disc's name gives the show and season, like `THE_OFFICE_S1_D2`: if TheDiscDB knows the disc, its episode numbers are used; otherwise disc 1 starts at episode 1, and each later disc carries on after the episodes ripped from the disc before it. Otherwise it waits on the Discs page and sends a "Disc needs you" notification: TV discs whose name has no season, a later disc whose earlier disc wasn't ripped here, discs with look-alike titles TheDiscDB doesn't know, and names that match more than one movie (Dune 1984 or 2021?).
 - **MakeMKV's own automatic ripper; Media Manager reports on it:** turn on Automatic Disc Ripper (and Eject) in MakeMKV's container settings instead. MakeMKV then rips **every** title on the disc into a folder named after the disc, and nothing is imported for you. Media Manager follows MakeMKV's log, and HandBrake's if its watch folder picks up the rips, and shows the progress and any errors on the Discs page, with a notification when each rip or encode finishes or fails. Discs with look-alike titles can fill a drive this way (around 12 TB for some Lionsgate Blu-rays), so set MakeMKV's minimum title length, or use one of the other choices for those.
 
 ### Encoding
@@ -548,7 +550,7 @@ Most settings can also be pre-set with environment variables. Anything saved on 
 - Control buttons only send which item and which action. Media Manager looks up the real download itself, so the page can't point an action at anything else.
 - The page uses plain HTTP. Keep it on your home network; for remote access, put it behind a VPN or an HTTPS reverse proxy with its own sign-in.
 - The Docker socket is only needed for VPN Guard, Unraid notifications and disc ripping. Without it, Media Manager can't touch other containers.
-- Media Manager only contacts the services you set up; for VPN Guard, `api.ipify.org` to look up public IPs; and, for discs with look-alike titles, TheDiscDB's public data on GitHub (only the movie's name is sent). Nothing is sent anywhere else.
+- Media Manager only contacts the services you set up; for VPN Guard, `api.ipify.org` to look up public IPs; and, for discs with look-alike titles and for TV discs, TheDiscDB's public data on GitHub (only the movie's or show's name is sent). Nothing is sent anywhere else.
 
 ## Development
 

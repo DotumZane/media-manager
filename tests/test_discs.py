@@ -154,6 +154,7 @@ class DiscTestCase(unittest.TestCase):
         self.arr = []
         self.library = []
         self.mm.arr_request = self.arr_request
+        self.mm.discdb_get = lambda url: "[]"   # TheDiscDB knows nothing unless a test says so
         configure(self.mm, discs_enabled=True, radarr_url="http://radarr", radarr_api_key="k",
                   sonarr_url="http://sonarr", sonarr_api_key="k")
 
@@ -269,6 +270,124 @@ class LookAlikeTests(DiscTestCase):
         self.read()
         with self.assertRaises(ValueError):
             self.mm.start_disc_rip(self.settings(), {"match": "k1", "titles": [0, 1]})
+
+
+# Like Breaking Bad's season 1 disc 2: the episodes aren't in title order, and title 4
+# is a bonus the same length as an episode.
+TV_DISC_SHUFFLED = "\n".join([tinfo(0, 60, 0.1, "00002.mpls", "260", name="Show"),
+                              tinfo(1, 2891, 11.8, "00767.mpls", "262", name="Show"),
+                              tinfo(2, 2884, 11.9, "00763.mpls", "274", name="Show"),
+                              tinfo(3, 2862, 11.7, "00764.mpls", "275", name="Show"),
+                              tinfo(4, 2870, 11.7, "00790.mpls", "290", name="Show")])
+SHUFFLED_SUMMARY = """Name: Crazy Handful of Nothin'
+Source file name: 00763.mpls
+Duration: 0:48:04
+Segment Map: 274
+Season: 1
+Episode: 6
+Type: Episode
+
+Name: Gray Matter
+Source file name: 00767.mpls
+Duration: 0:48:11
+Segment Map: 262
+Season: 1
+Episode: 5
+Type: Episode
+
+Name: A No Rough Stuff Type Deal
+Source file name: 00764.mpls
+Duration: 0:47:42
+Segment Map: 275
+Season: 1
+Episode: 7
+Type: Episode
+
+Name: Making of
+Source file name: 00790.mpls
+Duration: 0:47:50
+Segment Map: 290
+Type: Extra
+"""
+
+
+class TvDiscDbTests(DiscTestCase):
+    def setUp(self):
+        super().setUp()
+        configure(self.mm, **dict(self.mm.CONFIG, disc_auto="media_manager"))
+        self.docker.titles, self.docker.label = TV_DISC_SHUFFLED, "BREAKING_BAD_S1_D2"
+        self.summaries = {"disc02-summary.txt": SHUFFLED_SUMMARY}
+        self.fetched = []
+        self.mm.discdb_get = self.discdb_get
+        original = self.arr_request
+
+        def arr_request(settings, app, method, path, body=None):
+            if app == "Sonarr" and "lookup" in path:
+                return json.dumps([{"title": "Breaking Bad", "year": 2008, "tvdbId": 81189, "id": 7}]).encode()
+            return original(settings, app, method, path, body)
+        self.mm.arr_request = arr_request
+
+    def discdb_get(self, url):
+        self.fetched.append(url)
+        if url.endswith("/series/Breaking%20Bad%20%282008%29"):
+            return json.dumps([{"name": "the-complete-series-blu-ray", "type": "dir"},
+                               {"name": "cover.jpg", "type": "file"}])
+        if url.endswith("the-complete-series-blu-ray"):
+            return json.dumps([{"name": name} for name in self.summaries] + [{"name": "disc02.json"}])
+        return self.summaries[url.rsplit("/", 1)[1]]
+
+    def names(self):
+        return [f["name"] for f in self.job()["files"]]
+
+    def test_episodes_numbered_from_thediscdb_and_ripped(self):
+        disc = self.read()
+        self.assertEqual(disc["pick"], [1, 2, 3], "the same-length bonus is left out")
+        self.assertIn("TheDiscDB knows this disc: season 1, episodes 5 to 7", disc["discdb"])
+        self.assertEqual((disc["season"], disc["first_episode"]), (1, 5), "no disc 1 needed")
+        self.assertEqual(self.names(), ["Breaking Bad - S01E05 Bluray-1080p", "Breaking Bad - S01E06 Bluray-1080p",
+                                        "Breaking Bad - S01E07 Bluray-1080p"])
+        self.assertEqual([f["title"] for f in self.job()["files"]], [1, 2, 3])
+        self.assertTrue(self.fetched[0].startswith("https://api.github.com/repos/TheDiscDb/data/contents/data/series/"))
+
+    def test_shuffled_titles_keep_their_own_episode_numbers(self):
+        self.summaries["disc02-summary.txt"] = SHUFFLED_SUMMARY.replace("Episode: 6", "Episode: 9")
+        self.read()
+        self.assertEqual(self.names(), ["Breaking Bad - S01E05 Bluray-1080p", "Breaking Bad - S01E09 Bluray-1080p",
+                                        "Breaking Bad - S01E07 Bluray-1080p"])
+
+    def test_another_edition_falls_back_to_title_order(self):
+        self.summaries["disc02-summary.txt"] = SHUFFLED_SUMMARY.replace("Segment Map: 274", "Segment Map: 999")
+        disc = self.read()
+        self.assertIn("doesn't list this disc", disc["discdb"])
+        self.assertEqual(self.mm.DISC_JOBS, [], "disc 2 without disc 1 still waits")
+        self.assertEqual(disc["discdb_episodes"], {})
+
+    def test_two_discs_that_disagree_are_not_trusted(self):
+        self.summaries["disc05-summary.txt"] = SHUFFLED_SUMMARY.replace("Season: 1", "Season: 3")
+        self.assertIn("doesn't list this disc", self.read()["discdb"])
+
+    def test_show_missing_from_thediscdb(self):
+        import urllib.error
+
+        def missing(url):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        self.mm.discdb_get = missing
+        self.assertIn("doesn't list this disc", self.read()["discdb"])
+
+    def test_manual_rip_uses_thediscdb_unless_you_change_the_numbers(self):
+        configure(self.mm, **dict(self.mm.CONFIG, disc_auto="off"))
+        disc = self.read()
+        key = disc["suggestions"][0]["key"]
+        self.mm.start_disc_rip(self.settings(), {"match": key, "titles": [1, 2, 3], "season": 1, "episode": 5})
+        self.assertIn("Breaking Bad - S01E06 Bluray-1080p", self.names())
+        self.job()["state"] = "done"
+        self.mm.start_disc_rip(self.settings(), {"match": key, "titles": [1, 2, 3], "season": 2, "episode": 1})
+        self.assertEqual(self.names()[0], "Breaking Bad - S02E01 Bluray-1080p", "your numbers win")
+
+    def test_sonarr_country_is_left_out_of_the_folder_name(self):
+        self.mm.discdb_get = lambda url: self.fetched.append(url) or "[]"
+        self.mm.discdb_series_discs("The Office (US)", 2005)
+        self.assertTrue(self.fetched[0].endswith("/series/The%20Office%20%282005%29"))
 
 
 class RipEncodeTests(DiscTestCase):

@@ -1506,10 +1506,14 @@ function renderDiscMatches(results) {
 async function chooseDiscMatch(item) {
   discMatch = item;
   document.querySelector("#disc-tv").hidden = item.kind !== "tv";
-  if (item.kind === "movie" && discLookAlikes) {
+  if ((item.kind === "movie" && discLookAlikes) || item.kind === "tv") {
     try {
       const data = await requestJSON("/api/discs/discdb", { match: item.key });
       discChecked = new Set(data.disc.pick || []);
+      if (item.kind === "tv") {
+        document.querySelector("#disc-season").value = data.disc.season ?? 1;
+        document.querySelector("#disc-episode").value = data.disc.first_episode ?? 1;
+      }
       renderDiscTitles(data.disc);
     } catch (error) { /* keep the current choice */ }
   }
