@@ -24,6 +24,11 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.18.0 (2026-12-01)
+- TV discs rip automatically when the disc's name gives the show and season (THE_OFFICE_S1_D2, BREAKING_BAD_SEASON_2_DISC_1). Disc 1 starts at episode 1; disc 2 carries on after the last episode ripped from disc 1. It still waits for you when the season isn't in the name, the earlier disc wasn't ripped here, the show name matches more than one show, or the disc would go past the season's last episode.
+- The Discs page fills in the season and first episode it worked out, so you can check them before ripping by hand.
+- Sonarr is searched with the show's name only (no "s1" or "disc 2"), and US and UK versions of a show are kept apart.
+
 ### 1.17.4 (2026-12-01)
 - Discs whose name shortens a series, like FB_THE_SECRETS_OF_DUMBLEDORE (Fantastic Beasts) or HP_ and LOTR_ discs, are now found in Radarr and ripped automatically. The short word has to be the first letters of the movie's name, so other movies aren't mistaken for it.
 

@@ -1622,6 +1622,8 @@ async function loadDiscs() {
       discChecked = new Set(disc.pick || []);
       document.querySelector("#disc-kind").value = disc.kind || "movie";
       document.querySelector("#disc-term").value = disc.search || "";
+      document.querySelector("#disc-season").value = disc.season ?? 1;
+      document.querySelector("#disc-episode").value = disc.first_episode ?? 1;
       document.querySelector("#disc-tv").hidden = !(discMatch ? discMatch.kind === "tv" : disc.kind === "tv");
       document.querySelector("#disc-rip-result").textContent = "";
       renderDiscMatches(discResults);

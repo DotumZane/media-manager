@@ -215,7 +215,8 @@ class ReadingTests(DiscTestCase):
         self.docker.titles, self.docker.label = TV_DISC, "THE_OFFICE_S1_D1"
         disc = self.read()
         self.assertEqual((disc["kind"], disc["pick"]), ("tv", [1, 2, 3]))
-        self.assertIn(("Sonarr", "GET", "/api/v3/series/lookup?term=the%20office%20s1", None), self.arr)
+        self.assertIn(("Sonarr", "GET", "/api/v3/series/lookup?term=the%20office", None), self.arr,
+                      "the season and disc number are left out of the search")
 
     def test_label_cleanup(self):
         self.assertEqual(self.mm.label_search_term("JOHN_WICK_3_PARABELLUM"), "john wick 3 parabellum")
@@ -455,6 +456,79 @@ class AutoRipTests(DiscTestCase):
         self.assertEqual(disc["search"], "fb the secrets of dumbledore", "the search box keeps the disc's name")
         self.assertEqual(self.job()["title"], "Fantastic Beasts: The Secrets of Dumbledore")
         self.assertIn("DISCS: Ripping FB_THE_SECRETS_OF_DUMBLEDORE automatically.", self.mm.LOGGED)
+
+    def tv_disc(self, label):
+        self.docker.titles, self.docker.label = TV_DISC, label
+        return self.read()
+
+    def episodes(self, job):
+        return [f["name"].split(" - ")[1].split(" ")[0] for f in job["files"]]
+
+    def test_tv_label_parts(self):
+        parts = self.mm.tv_label
+        self.assertEqual(parts("THE_OFFICE_S1_D2"), ("the office", 1, 2))
+        self.assertEqual(parts("THE_OFFICE_S01D3"), ("the office", 1, 3))
+        self.assertEqual(parts("BREAKING_BAD_SEASON_2_DISC_1"), ("breaking bad", 2, 1))
+        self.assertEqual(parts("LOST_SEASON3_DISK2"), ("lost", 3, 2))
+        self.assertEqual(parts("FRIENDS_S4"), ("friends", 4, None))
+        self.assertEqual(parts("FRIENDS"), ("friends", None, None))
+
+    def test_tv_disc_one_rips_from_episode_one(self):
+        disc = self.tv_disc("THE_OFFICE_S1_D1")
+        self.assertEqual((disc["season"], disc["first_episode"]), (1, 1))
+        self.assertEqual(self.episodes(self.job()), ["S01E01", "S01E02", "S01E03"])
+        self.assertIn("DISCS: Ripping THE_OFFICE_S1_D1 automatically.", self.mm.LOGGED)
+
+    def test_tv_disc_two_carries_on_after_disc_one(self):
+        self.tv_disc("THE_OFFICE_S1_D1")
+        self.job()["state"] = "done"
+        disc = self.tv_disc("THE_OFFICE_S1_D2")
+        self.assertEqual(disc["first_episode"], 4)
+        self.assertEqual(len(self.mm.DISC_JOBS), 2)
+        self.assertEqual(self.episodes(self.job()), ["S01E04", "S01E05", "S01E06"])
+        self.assertEqual(self.mm.public_disc_state()["disc"]["first_episode"], 4, "the page shows it too")
+
+    def test_tv_disc_two_waits_without_disc_one(self):
+        disc = self.tv_disc("THE_OFFICE_S1_D2")
+        self.assertEqual(self.mm.DISC_JOBS, [])
+        self.assertEqual((disc["season"], disc["first_episode"]), (1, None))
+        self.assertIn("Rip disc 1 first", disc["message"])
+        self.assertEqual(self.notes, ["Disc needs you"])
+
+    def test_tv_disc_without_season_waits(self):
+        disc = self.tv_disc("THE_OFFICE")
+        self.assertEqual(self.mm.DISC_JOBS, [])
+        self.assertIn("doesn't say which season", disc["message"])
+
+    def test_tv_disc_past_the_end_of_the_season_waits(self):
+        original = self.arr_request
+
+        def arr_request(settings, app, method, path, body=None):
+            if app == "Sonarr" and "lookup" in path:
+                return json.dumps([{"title": "The Office", "year": 2005, "tvdbId": 73244, "id": 4, "seasons": [
+                    {"seasonNumber": 1, "statistics": {"totalEpisodeCount": 2}}]}]).encode()
+            return original(settings, app, method, path, body)
+        self.mm.arr_request = arr_request
+        disc = self.tv_disc("THE_OFFICE_S1_D1")
+        self.assertEqual(self.mm.DISC_JOBS, [])
+        self.assertIn("Season 1 has 2 episodes", disc["message"])
+
+    def test_tv_show_name_must_match(self):
+        disc = self.tv_disc("THE_OFFICE_US_S1_D1")
+        self.assertEqual(self.mm.DISC_JOBS, [])
+        self.assertIn("doesn't clearly match a show", disc["message"], "the UK show isn't the US one")
+        original = self.arr_request
+
+        def arr_request(settings, app, method, path, body=None):
+            if app == "Sonarr" and "lookup" in path:
+                self.assertIn("term=the%20office%20us", path)
+                return json.dumps([{"title": "The Office (US)", "year": 2005, "tvdbId": 73244, "id": 4},
+                                   {"title": "The Office", "year": 2001, "tvdbId": 78107}]).encode()
+            return original(settings, app, method, path, body)
+        self.mm.arr_request = arr_request
+        self.mm.DISC["label"] = ""   # read the disc again
+        self.tv_disc("THE_OFFICE_US_S1_D1")
+        self.assertEqual(self.job()["title"], "The Office (US)")
 
     def test_abbreviation_must_be_the_titles_initials(self):
         expands = self.mm.expands_abbreviation
