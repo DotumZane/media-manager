@@ -5204,6 +5204,35 @@ def disc_lookup(settings, term, kind):
     return results
 
 
+TITLE_SMALL_WORDS = {"the", "a", "an", "of", "and", "in", "on", "to", "for", "at"}
+
+
+def abbreviation_tail(term):
+    """'fb the secrets of dumbledore' -> 'the secrets of dumbledore' (labels often shorten a series name)."""
+    words = term.split()
+    if len(words) >= 3 and re.fullmatch(r"[a-z]{2,5}", words[0]):
+        return " ".join(words[1:])
+    return ""
+
+
+def initials_match(letters, words):
+    """True when letters are the initials of words in order; small words like 'the' may be left out."""
+    if not words:
+        return not letters
+    first, rest = words[0], words[1:]
+    if letters and letters[0] == first[0] and initials_match(letters[1:], rest):
+        return True
+    return first in TITLE_SMALL_WORDS and initials_match(letters, rest)
+
+
+def expands_abbreviation(term, title):
+    """'fb the secrets of dumbledore' names 'Fantastic Beasts: The Secrets of Dumbledore'."""
+    tail = abbreviation_tail(term).split()
+    words = re.sub(r"[^a-z0-9]+", " ", str(title).lower()).split()
+    lead = words[:len(words) - len(tail)]
+    return bool(tail and lead and words[-len(tail):] == tail and initials_match(term.split()[0], lead))
+
+
 def most_used(items, field):
     counts = {}
     for item in items:
@@ -5624,6 +5653,8 @@ def read_disc(settings, tools, drive):
         if term:
             try:
                 suggestions = disc_lookup(settings, term, kind)
+                if not suggestions and abbreviation_tail(term):
+                    suggestions = disc_lookup(settings, abbreviation_tail(term), kind)
             except Exception as exc:
                 set_disc(message=f"Couldn't search {'Radarr' if kind == 'movie' else 'Sonarr'}: {service_error_text(exc)}")
         set_disc(suggestions=suggestions, search=term)
@@ -5673,7 +5704,8 @@ def sure_about(disc):
     if not suggestions:
         return None, "Radarr didn't find a match for the disc's name."
     wanted = plain_words(disc.get("search", ""))
-    same = [s for s in suggestions if plain_words(s["title"]) == wanted]
+    same = ([s for s in suggestions if plain_words(s["title"]) == wanted]
+            or [s for s in suggestions if expands_abbreviation(disc.get("search", ""), s["title"])])
     if len(same) != 1:
         return None, (f"More than one movie is called {same[0]['title']}; choose the right year." if same
                       else f"The disc's name ({disc['label']}) doesn't clearly match a movie in Radarr.")

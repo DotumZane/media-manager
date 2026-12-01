@@ -437,6 +437,40 @@ class AutoRipTests(DiscTestCase):
         self.assertEqual(self.mm.sure_about(dict(movie, suggestions=movie["suggestions"][1:]))[0], "b")
         self.assertIsNone(self.mm.sure_about(dict(movie, search="dune part two", suggestions=movie["suggestions"][1:]))[0])
 
+    def test_abbreviated_series_name_is_looked_up_and_ripped(self):
+        self.docker.label = "FB_THE_SECRETS_OF_DUMBLEDORE"
+        original = self.arr_request
+
+        def arr_request(settings, app, method, path, body=None):
+            if "lookup?term=fb" in path:
+                return b"[]"
+            if "lookup?term=the%20secrets%20of%20dumbledore" in path:
+                self.arr.append((app, method, path, body))
+                return json.dumps([{"title": "Fantastic Beasts: The Secrets of Dumbledore", "year": 2022,
+                                    "tmdbId": 338953}]).encode()
+            return original(settings, app, method, path, body)
+        self.mm.arr_request = arr_request
+        disc = self.read()
+        self.assertEqual(disc["suggestions"][0]["title"], "Fantastic Beasts: The Secrets of Dumbledore")
+        self.assertEqual(disc["search"], "fb the secrets of dumbledore", "the search box keeps the disc's name")
+        self.assertEqual(self.job()["title"], "Fantastic Beasts: The Secrets of Dumbledore")
+        self.assertIn("DISCS: Ripping FB_THE_SECRETS_OF_DUMBLEDORE automatically.", self.mm.LOGGED)
+
+    def test_abbreviation_must_be_the_titles_initials(self):
+        expands = self.mm.expands_abbreviation
+        self.assertTrue(expands("fb the secrets of dumbledore", "Fantastic Beasts: The Secrets of Dumbledore"))
+        self.assertTrue(expands("hp deathly hallows part 2", "Harry Potter and the Deathly Hallows: Part 2"))
+        self.assertTrue(expands("lotr return of the king", "The Lord of the Rings: The Return of the King"))
+        self.assertFalse(expands("fb the secrets of dumbledore", "The Secrets of Dumbledore"), "nothing was shortened")
+        self.assertFalse(expands("xy the secrets of dumbledore", "Fantastic Beasts: The Secrets of Dumbledore"))
+        self.assertFalse(expands("fb secrets", "Fantastic Beasts: The Secrets"), "too few words to be sure")
+        self.assertEqual(self.mm.abbreviation_tail("klaus"), "")
+        movie = {"kind": "movie", "pick": [2], "look_alikes": 0, "search": "fb the secrets of dumbledore",
+                 "label": "FB", "suggestions": [
+                     {"key": "a", "kind": "movie", "title": "Fantastic Beasts: The Secrets of Dumbledore", "year": 2022},
+                     {"key": "b", "kind": "movie", "title": "Secrets of Dumbledore", "year": 2023}]}
+        self.assertEqual(self.mm.sure_about(movie)[0], "a")
+
 
 def frames(lines):
     data = b""
