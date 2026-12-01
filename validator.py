@@ -435,10 +435,17 @@ def public_settings():
         result = {key: value for key, value in CONFIG.items() if key not in SECRET_FIELDS}
         for field in SECRET_FIELDS:
             result[f"{field}_set"] = bool(CONFIG[field])
+        result["discs_feature"] = DISCS_FEATURE
         return result
 
 
 DOCKER_SOCKET_PATH = os.getenv("DOCKER_SOCKET", "/var/run/docker.sock")
+# Disc ripping is hidden unless the container sets ENABLE_DISCS=true; the code stays for later.
+DISCS_FEATURE = os.getenv("ENABLE_DISCS", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def discs_on(settings):
+    return DISCS_FEATURE and bool(settings.get("discs_enabled"))
 
 
 def docker_connection_message(exc):
@@ -1736,7 +1743,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                 })
             return
         if path == "/api/discs":
-            self.send_json(200, dict(public_disc_state(), ok=True, enabled=CONFIG["discs_enabled"]))
+            self.send_json(200, dict(public_disc_state(), ok=True, enabled=discs_on(CONFIG)))
             return
         if path == "/api/downloads":
             include_all = parse_qs(urlsplit(self.path).query).get("all", ["0"])[0] == "1"
@@ -1889,7 +1896,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                     settings = disc_settings()
                     if not isinstance(payload, dict):
                         raise ValueError("Send the request as a JSON object.")
-                    if not settings["discs_enabled"]:
+                    if not discs_on(settings):
                         raise ValueError("Turn on disc ripping first.")
                     if path == "/api/discs/search":
                         kind = "tv" if payload.get("kind") == "tv" else "movie"
@@ -4545,7 +4552,7 @@ def attach_requesters(described, matches, pulsarr_items):
 
 def dashboard_discs(settings, now):
     """Rips and encodes to show on the dashboard: everything running, plus failures from the last day."""
-    if not settings.get("discs_enabled"):
+    if not discs_on(settings):
         return []
     running = ("waiting", "ripping", "ripped", "encoding", "encoded")
     return [job for job in public_disc_state()["jobs"]
@@ -6114,9 +6121,9 @@ def disc_worker():
     while True:
         settings = disc_settings()
         try:
-            if settings["discs_enabled"] and settings["disc_auto"] == "makemkv":
+            if discs_on(settings) and settings["disc_auto"] == "makemkv":
                 watch_tools(settings)
-            elif settings["discs_enabled"]:
+            elif discs_on(settings):
                 advance_disc_jobs(settings)
                 if time.time() - last_poll >= DISC_DRIVE_POLL_SECONDS:
                     last_poll = time.time()

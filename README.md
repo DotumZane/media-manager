@@ -38,7 +38,7 @@ It runs as a single Docker container on Unraid and is set up from its own web pa
 | Requests | **Overseerr**, **Jellyseerr**, **Pulsarr** | Optional: shows who asked for what, and requests not found yet |
 | Indexers | **Prowlarr** | Optional: warns when indexers are failing |
 | Notifications | **Unraid** notifications | Optional: needs the Docker socket |
-| Disc ripping | **MakeMKV** and **HandBrake** containers | Optional: rip DVDs and Blu-rays from the Discs page; needs the Docker socket |
+| Disc ripping | **MakeMKV** and **HandBrake** containers | Hidden for now; see [Ripping discs](#ripping-discs) |
 
 Any download client works for the checking and importing, since Media Manager watches the download folder. Connecting it only adds the live details.
 
@@ -375,6 +375,8 @@ To compare, VPN Guard needs your home IP, which it looks up every 5 minutes. **L
 - If there's no such container, or **A temporary helper container** is chosen, VPN Guard runs a helper from its own image for about a second, named `media-manager-ipcheck-…`. It removes itself, and any left behind when Docker is slow are cleaned up automatically.
 
 ## Ripping discs
+
+> **Hidden for now.** Disc ripping is switched off and its pages don't show. To bring it back, add the container variable `ENABLE_DISCS` set to `true` (in Unraid: Edit the container, **Add another Path, Port, Variable, Label or Device**, Config Type **Variable**, Key `ENABLE_DISCS`, Value `true`), apply, then turn it on under **Disc ripping**. Your disc settings are kept.
 
 Put a DVD or Blu-ray in, confirm what it is, and Media Manager rips it with MakeMKV, shrinks it with HandBrake, then checks and imports it exactly like a download. Everything stays in your media share: rips go to MakeMKV's output folder (for example `Movies/Raw`), and the finished file goes into your completed-downloads folder for the usual ClamAV, ffprobe and Radarr/Sonarr import.
 

@@ -218,6 +218,10 @@ function arrangeSidebar(settings) {
   if (settings) sidebarSettings = settings;
   let unused = 0;
   for (const item of document.querySelectorAll("[data-uses-setting]")) {
+    if (item.dataset.feature && !sidebarSettings[item.dataset.feature]) {
+      item.hidden = true;   // a feature this server has turned off, e.g. disc ripping
+      continue;
+    }
     const notSetUp = !sidebarSettings[item.dataset.usesSetting];
     item.classList.toggle("nav-unused", notSetUp);
     if (notSetUp) unused += 1;
@@ -227,6 +231,8 @@ function arrangeSidebar(settings) {
   for (const group of document.querySelectorAll("[data-nav-group]")) {
     group.hidden = !Array.from(group.querySelectorAll(".nav-item")).some((item) => !item.hidden);
   }
+  const current = document.querySelector(`[data-page-target="${activePage}"][data-feature]`);
+  if (current && sidebarSettings[current.dataset.feature] === false) showPage("dashboard");
   const more = document.querySelector("#nav-more");
   more.hidden = unused === 0;
   more.setAttribute("aria-expanded", String(showUnusedServices));
@@ -242,6 +248,8 @@ document.querySelector("#nav-more").addEventListener("click", () => {
 });
 
 function showPage(name) {
+  const target = document.querySelector(`[data-page-target="${name}"][data-feature]`);
+  if (target && sidebarSettings[target.dataset.feature] === false) name = "dashboard";
   const page = pages[name];
   if (!page) return;
   activePage = name;

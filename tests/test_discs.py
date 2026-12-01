@@ -147,6 +147,7 @@ class FakeDocker:
 class DiscTestCase(unittest.TestCase):
     def setUp(self):
         self.mm = load_validator(self)
+        self.mm.DISCS_FEATURE = True       # as with ENABLE_DISCS=true
         run_threads_inline(self.mm)
         self.docker = FakeDocker(self, self.mm)
         self.notes = []
@@ -188,6 +189,24 @@ class DiscTestCase(unittest.TestCase):
 
     def job(self):
         return self.mm.DISC_JOBS[-1]
+
+
+class HiddenFeatureTests(unittest.TestCase):
+    def test_discs_are_hidden_and_idle_unless_the_container_turns_them_on(self):
+        mm = load_validator(self)
+        configure(mm, discs_enabled=True)
+        self.assertFalse(mm.DISCS_FEATURE)
+        self.assertFalse(mm.discs_on(mm.CONFIG), "a saved 'on' setting doesn't wake it")
+        self.assertFalse(mm.public_settings()["discs_feature"], "the page hides Discs and Disc ripping")
+        mm.DISC_JOBS.append({"id": "x", "state": "ripping", "kind": "movie", "title": "Klaus", "updated": 0,
+                             "created": 0, "files": [], "progress": 5, "eta": 0})
+        self.assertEqual(mm.dashboard_discs(mm.CONFIG, now=0), [])
+
+    def test_container_setting_turns_them_back_on(self):
+        mm = load_validator(self, ENABLE_DISCS="true")
+        configure(mm, discs_enabled=True)
+        self.assertTrue(mm.discs_on(mm.CONFIG))
+        self.assertTrue(mm.public_settings()["discs_feature"])
 
 
 class ReadingTests(DiscTestCase):
