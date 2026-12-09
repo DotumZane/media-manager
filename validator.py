@@ -71,6 +71,7 @@ def default_settings():
         "vpn_check_interval": "5",
         "vpn_failure_threshold": "3",
         "vpn_auto_restart": False,
+        "vpn_stop_on_starlink": False,
         "vpn_restart_after_minutes": "10",
         "qbittorrent_url": os.getenv("QBITTORRENT_URL", ""),
         "qbittorrent_username": os.getenv("QBITTORRENT_USERNAME", ""),
@@ -137,6 +138,8 @@ def normalize_settings(raw):
         raise ValueError("Ready-to-watch notifications on/off must be true or false.")
     if not isinstance(settings["vpn_auto_restart"], bool):
         raise ValueError("Auto-restart must be true or false.")
+    if not isinstance(settings["vpn_stop_on_starlink"], bool):
+        raise ValueError("Stop on Starlink must be true or false.")
     for field in ("discs_enabled", "disc_encode", "disc_keep_rips", "disc_eject", "disc_use_discdb"):
         if not isinstance(settings[field], bool):
             raise ValueError(f"{field.replace('_', ' ').capitalize()} must be true or false.")
@@ -227,10 +230,12 @@ def normalize_settings(raw):
             raise ValueError("Choose the container whose VPN connection should be checked.")
         if not settings["vpn_shutdown_containers"]:
             raise ValueError("Choose at least one container to stop if the VPN check fails.")
-        if settings["vpn_auto_restart"] and settings["vpn_check_container"] in settings["vpn_shutdown_containers"]:
+        restarting = settings["vpn_auto_restart"] or settings["vpn_stop_on_starlink"]
+        if restarting and settings["vpn_check_container"] in settings["vpn_shutdown_containers"]:
+            what = "Auto-restart" if settings["vpn_auto_restart"] else "Stopping on Starlink"
             raise ValueError(
-                f"Auto-restart needs {settings['vpn_check_container']} to keep running so it can confirm the VPN is back. "
-                "Remove it from Containers to stop, or turn off auto-restart."
+                f"{what} needs {settings['vpn_check_container']} to keep running so it can confirm the VPN is back "
+                "before starting apps again. Remove it from Containers to stop, or turn that option off."
             )
     return settings
 
@@ -751,6 +756,41 @@ def home_ip():
         return value
 
 
+STARLINK_NAMES = (".starlink.com", ".starlinkisp.net")   # e.g. customer.tmpeazx1.isp.starlink.com
+STARLINK_CACHE = {}
+REVERSE_DNS_TIMEOUT = 5
+
+
+def reverse_dns(address):
+    """The address's DNS name from the server's own resolver, or "" (gethostbyaddr has no timeout)."""
+    found = {}
+
+    def look():
+        try:
+            found["name"] = socket.gethostbyaddr(address)[0]
+        except (OSError, UnicodeError):
+            pass
+    worker = threading.Thread(target=look, name="reverse-dns", daemon=True)
+    worker.start()
+    worker.join(REVERSE_DNS_TIMEOUT)
+    return found.get("name", "")
+
+
+def on_starlink(address):
+    """True when the home internet address belongs to Starlink, the backup connection."""
+    if not address:
+        return False
+    if address not in STARLINK_CACHE:
+        name = reverse_dns(address).lower().rstrip(".")
+        STARLINK_CACHE[address] = name.endswith(STARLINK_NAMES)
+        if len(STARLINK_CACHE) > 50:
+            STARLINK_CACHE.pop(next(iter(STARLINK_CACHE)))
+    return STARLINK_CACHE[address]
+
+
+STARLINK_FAILURE = "Your home internet is on Starlink (the backup connection), not fiber."
+
+
 SELF_CHECK = "__media_manager__"
 SELF_CHECK_LABEL = "Media Manager"
 
@@ -1003,6 +1043,7 @@ def save_vpn_trip():
             "tripped": bool(VPN_STATUS.get("tripped")),
             "stopped_containers": list(VPN_STATUS.get("stopped_containers") or []),
             "last_message": VPN_STATUS.get("last_message", ""),
+            "cause": VPN_STATUS.get("cause", ""),
         }
     try:
         fd, temp_name = tempfile.mkstemp(prefix=".vpn-", suffix=".tmp", dir=STATE)
@@ -1024,6 +1065,7 @@ def load_vpn_trip():
     with VPN_STATUS_LOCK:
         VPN_STATUS.update(
             state="tripped", tripped=True, stopped_containers=stopped,
+            cause="starlink" if data.get("cause") == "starlink" else "",
             last_message=(str(data.get("last_message") or "VPN Guard had stopped apps.")
                           + " (Remembered after Media Manager restarted.)"),
         )
@@ -1059,7 +1101,8 @@ def start_container(container_id):
     docker_request("POST", f"/containers/{encoded_id}/start", timeout=60, ok_statuses=(304,))
 
 
-def record_vpn_failure(settings, containers, timestamp, failure, check_address="", container_address="", trigger=True):
+def record_vpn_failure(settings, containers, timestamp, failure, check_address="", container_address="", trigger=True,
+                       cause=""):
     if not trigger:
         return set_vpn_status(
             state="warning", enabled=settings["vpn_enabled"], last_check=timestamp,
@@ -1102,18 +1145,26 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         message += " Stopped: " + ", ".join(stopped) + "."
     if stop_errors:
         message += " Stop errors: " + "; ".join(stop_errors)
-    if settings["vpn_auto_restart"] and stopped:
+    if cause == "starlink" and stopped:
+        message += (
+            f" They will start again once the home internet has been back on fiber, with the VPN check passing, "
+            f"for {settings['vpn_restart_after_minutes']} minute(s)."
+        )
+    elif settings["vpn_auto_restart"] and stopped:
         message += (
             f" They will start again after the VPN check passes for "
             f"{settings['vpn_restart_after_minutes']} minute(s) in a row."
         )
     set_vpn_status(
-        state="tripped", enabled=settings["vpn_enabled"], tripped=True,
+        state="tripped", enabled=settings["vpn_enabled"], tripped=True, cause=cause,
         stopped_containers=stopped, last_message=message,
         recovery_started=0, restart_at="",
     )
     log("ERROR " + message)
-    notify("VPN Guard stopped apps", message, "alert")
+    if cause == "starlink":
+        notify("On backup internet: apps stopped", message, "warning")
+    else:
+        notify("VPN Guard stopped apps", message, "alert")
     return read_vpn_status()
 
 
@@ -1166,6 +1217,11 @@ def run_vpn_check(trigger=True):
                     settings, containers, timestamp, check_error,
                     check_address, container_address, trigger,
                 )
+            if settings["vpn_stop_on_starlink"] and on_starlink(check_address):
+                return record_vpn_failure(
+                    settings, containers, timestamp, STARLINK_FAILURE,
+                    check_address, container_address, trigger, cause="starlink",
+                )
             if check_address == container_address:
                 failure = f"{monitor['name']} is using your home internet IP, not the VPN."
                 check_ok = False
@@ -1215,7 +1271,8 @@ def run_vpn_recovery_check():
         with CONFIG_LOCK:
             settings = dict(CONFIG)
         status = read_vpn_status()
-        if not status.get("tripped") or not settings["vpn_auto_restart"]:
+        starlink_stop = status.get("cause") == "starlink"
+        if not status.get("tripped") or not (settings["vpn_auto_restart"] or starlink_stop):
             return status
         stopped_names = list(status.get("stopped_containers") or [])
 
@@ -1241,6 +1298,8 @@ def run_vpn_recovery_check():
                     reason = "the VPN check could not complete"
                 if not reason and check_address == container_address:
                     reason = f"{check_name} is using your home internet IP"
+                if not reason and (starlink_stop or settings["vpn_stop_on_starlink"]) and on_starlink(check_address):
+                    reason = "your home internet is still on Starlink"
         except Exception as exc:
             reason = docker_connection_message(exc)
 
@@ -1248,11 +1307,12 @@ def run_vpn_recovery_check():
         if reason:
             if status.get("recovery_started"):
                 log(f"VPN GUARD: Auto-restart countdown reset: {reason}.")
+            waiting_for = "fiber and a stable VPN" if starlink_stop else "a stable VPN"
             return set_vpn_status(
                 last_check=timestamp, check_ok=False if check_address or container_address else None,
                 check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
                 recovery_started=0, restart_at="",
-                last_message=f"Stopped: {names}. Waiting for a stable VPN before restarting them: {reason}.",
+                last_message=f"Stopped: {names}. Waiting for {waiting_for} before restarting them: {reason}.",
             )
 
         started_at = status.get("recovery_started") or now
@@ -1283,7 +1343,7 @@ def run_vpn_recovery_check():
                        "VPN Guard hadn't stopped any apps, so there was nothing to start.")
             log("VPN GUARD: " + message)
             return set_vpn_status(
-                state="protected", enabled=settings["vpn_enabled"], tripped=False,
+                state="protected", enabled=settings["vpn_enabled"], tripped=False, cause="",
                 last_check=timestamp, check_ok=True,
                 check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
                 consecutive_failures=0, stopped_containers=[],
@@ -1347,7 +1407,7 @@ def run_vpn_recovery_check():
         log("VPN GUARD: " + message)
         notify("VPN Guard restarted apps", message, "normal")
         return set_vpn_status(
-            state="protected", enabled=settings["vpn_enabled"], tripped=False,
+            state="protected", enabled=settings["vpn_enabled"], tripped=False, cause="",
             last_check=timestamp, check_ok=True,
             check_ip=masked_ip(check_address), container_ip=masked_ip(container_address),
             consecutive_failures=0, stopped_containers=[],
@@ -1852,7 +1912,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                 if not settings["vpn_enabled"]:
                     set_vpn_status(
                         state="disabled", enabled=False,
-                        tripped=False, consecutive_failures=0,
+                        tripped=False, cause="", consecutive_failures=0,
                         stopped_containers=[], recovery_started=0, restart_at="",
                         last_message="VPN Guard is turned off.",
                     )
@@ -1882,7 +1942,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             if path == "/api/vpn/rearm":
                 set_vpn_status(
                     state="waiting" if CONFIG["vpn_enabled"] else "disabled",
-                    enabled=CONFIG["vpn_enabled"], tripped=False,
+                    enabled=CONFIG["vpn_enabled"], tripped=False, cause="",
                     consecutive_failures=0, stopped_containers=[],
                     recovery_started=0, restart_at="",
                     last_message="VPN Guard re-armed. It will not restart stopped containers.",

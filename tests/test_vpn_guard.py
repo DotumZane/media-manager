@@ -515,3 +515,111 @@ class HomeIPThroughHostContainerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+STARLINK_IP = "98.97.112.1"
+
+
+class StarlinkTests(unittest.TestCase):
+    """Stopping the apps while the home internet is on the Starlink backup."""
+
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        run_threads_inline(self.mm)
+        self.docker = FakeDocker(self.mm)
+        self.home = HOME_IP
+        self.mm.home_ip = lambda: self.home
+        self.names = {HOME_IP: "203-0-113-9.fiber.example.net", STARLINK_IP: "customer.tmpeazx1.isp.starlink.com"}
+        self.looked_up = []
+        self.mm.reverse_dns = lambda address: self.looked_up.append(address) or self.names.get(address, "")
+        self.notes = []
+        self.mm.notify = lambda subject, description, importance="normal": self.notes.append((subject, importance))
+        configure(self.mm, **dict(BASE, vpn_auto_restart=False, vpn_stop_on_starlink=True))
+
+    def status(self):
+        return self.mm.read_vpn_status()
+
+    def checks(self, times=3):
+        for _ in range(times):
+            self.mm.run_vpn_check(trigger=True)
+
+    def test_fiber_is_fine(self):
+        self.checks()
+        self.assertEqual(self.status()["state"], "protected")
+        self.assertEqual(self.docker.stopped, [])
+        self.assertEqual(self.looked_up, [HOME_IP], "each address is looked up once")
+
+    def test_starlink_stops_the_apps_and_says_why(self):
+        self.home = STARLINK_IP
+        self.checks(2)
+        self.assertEqual(self.docker.stopped, [], "confirmed like any failed check")
+        self.checks(1)
+        self.assertEqual(sorted(self.docker.stopped), ["qbittorrent", "sonarr"])
+        status = self.status()
+        self.assertEqual((status["tripped"], status["cause"]), (True, "starlink"))
+        self.assertIn("on Starlink", status["last_message"])
+        self.assertIn("back on fiber", status["last_message"])
+        self.assertEqual(self.notes, [("On backup internet: apps stopped", "warning")])
+
+    def test_apps_start_again_once_back_on_fiber_even_without_auto_restart(self):
+        self.home = STARLINK_IP
+        self.checks()
+        for _ in range(3):
+            self.clock.now += 600
+            self.mm.run_vpn_recovery_check()
+        self.assertEqual(self.docker.started, [], "still on Starlink")
+        self.assertIn("still on Starlink", self.status()["last_message"])
+        self.home = HOME_IP
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(sorted(self.docker.started), ["qbittorrent", "sonarr"])
+        self.assertEqual((self.status()["tripped"], self.status()["cause"]), (False, ""))
+
+    def test_a_vpn_stop_still_needs_auto_restart(self):
+        self.docker.vpn_up = False
+        self.checks()
+        self.assertEqual(self.status()["cause"], "")
+        self.docker.vpn_up = True
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(self.docker.started, [])
+
+    def test_off_by_default(self):
+        configure(self.mm, **BASE)
+        self.home = STARLINK_IP
+        self.checks()
+        self.assertEqual(self.docker.stopped, [])
+        self.assertEqual(self.looked_up, [])
+
+    def test_starlink_stop_is_remembered_after_a_restart(self):
+        self.home = STARLINK_IP
+        self.checks()
+        self.mm.VPN_STATUS.update(tripped=False, cause="")
+        self.mm.load_vpn_trip()
+        self.assertEqual((self.status()["tripped"], self.status()["cause"]), (True, "starlink"))
+
+    def test_check_container_must_keep_running(self):
+        with self.assertRaises(ValueError) as caught:
+            self.mm.normalize_settings(dict(self.mm.CONFIG, vpn_shutdown_containers=["gluetun", "qbittorrent"]))
+        self.assertIn("Stopping on Starlink needs gluetun", str(caught.exception))
+
+    def test_recognising_starlink_by_dns_name(self):
+        mm = load_validator(self)
+        names = {"98.97.112.1": "customer.tmpeazx1.isp.starlink.com.", "98.97.0.2": "customer.x.pop.starlinkisp.net",
+                 "203.0.113.9": "203-0-113-9.fiber.example.net", "203.0.113.10": "notstarlink.com.example.net"}
+
+        def gethostbyaddr(address):
+            if address not in names:
+                raise OSError("no name")
+            return names[address], [], [address]
+        with mock.patch.object(mm.socket, "gethostbyaddr", gethostbyaddr):
+            self.assertTrue(mm.on_starlink("98.97.112.1"))
+            self.assertTrue(mm.on_starlink("98.97.0.2"))
+            self.assertFalse(mm.on_starlink("203.0.113.9"))
+            self.assertFalse(mm.on_starlink("203.0.113.10"))
+            self.assertFalse(mm.on_starlink("192.0.2.1"), "no name: not treated as Starlink")
+            self.assertFalse(mm.on_starlink(""))

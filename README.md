@@ -364,6 +364,10 @@ Auto-restart needs the checked container to keep running, so it can't also be in
 
 Without auto-restart, a stop lasts until you start the apps yourself and click **Re-arm after a stop**. A stop is remembered if Media Manager restarts.
 
+### Stop on a Starlink backup connection
+
+If your home internet fails over to Starlink when the fiber goes down, turn on **Also stop them when the home internet is on Starlink**. VPN Guard already looks up your home internet IP every 5 minutes; when that IP's DNS name is a Starlink one (for example `customer.tmpeazx1.isp.starlink.com`), it stops the same apps as a failed VPN check, so downloads don't use your backup data, and sends an "On backup internet: apps stopped" notification. Once the home internet has been back on fiber, with the VPN check passing, for the **Stable for** time, it starts them again, even with auto-restart off. The name is looked up with your server's own DNS; nothing new is contacted. The container you check has to keep running, so leave it out of **Containers to stop**.
+
 ### Turn it on
 
 Turn on **Enable VPN Guard**, click **Save changes**, then **Check now**. You should see your home IP and the checked IP, which should be different, and the status **Protected**.

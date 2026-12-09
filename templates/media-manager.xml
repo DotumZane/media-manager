@@ -24,6 +24,9 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.21.0 (2026-12-08)
+- VPN Guard can stop your download apps while the home internet is on a Starlink backup connection, so they don't use backup data, and start them again once you're back on fiber. Turn on "Also stop them when the home internet is on Starlink" on the VPN Guard page. Starlink is recognised from the home IP's DNS name; nothing new is contacted.
+
 ### 1.20.0 (2026-12-01)
 - Disc ripping is hidden: the Discs and Disc ripping pages are gone from the menu, the Dashboard shows no rips, and Media Manager no longer watches the drive or the MakeMKV and HandBrake containers. Your disc settings are kept; set the container variable ENABLE_DISCS=true to bring it back.
 

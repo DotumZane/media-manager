@@ -395,6 +395,14 @@
 
                 <div class="vpn-restart-panel">
                   <label class="toggle-field">
+                    <input name="vpn_stop_on_starlink" type="checkbox" />
+                    <span class="toggle-track" aria-hidden="true"></span>
+                    <span><strong>Also stop them when the home internet is on Starlink</strong><small>For a Starlink backup connection. When your fiber goes down and the home internet switches to Starlink, the same apps stop, so they don't use your backup data. They start again once you've been back on fiber for the time below. Starlink is recognised from the home IP's DNS name (…starlink.com); nothing new is contacted.</small></span>
+                  </label>
+                </div>
+
+                <div class="vpn-restart-panel">
+                  <label class="toggle-field">
                     <input name="vpn_auto_restart" type="checkbox" />
                     <span class="toggle-track" aria-hidden="true"></span>
                     <span><strong>Restart apps when the VPN is stable again</strong><small>After a stop, keep checking. Once the check passes every time for the set time, start the apps VPN Guard stopped. Any failed check restarts the countdown.</small></span>
