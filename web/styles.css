@@ -220,6 +220,7 @@ button { cursor: pointer; }
 .vpn-ha-setup { display: grid; gap: 10px; justify-items: start; }
 .vpn-ha-setup textarea { width: 100%; box-sizing: border-box; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 10px; border: 1px solid #dfe5df; border-radius: 6px; background: #fff; color: inherit; resize: vertical; }
 .vpn-restart-minutes { width: 170px; flex: none; }
+.vpn-ha-watchdog .input-suffix { max-width: 170px; }
 @media (max-width: 760px) { .vpn-restart-panel { flex-direction: column; align-items: stretch; } .vpn-restart-minutes { width: auto; } }
 .vpn-state-pill.restarting { background: #fbf1e6; color: #a36b31; }
 .vpn-docker-warning .vpn-warning-security { padding-top: 9px; border-top: 1px solid #ead9c4; color: #715b42; font-size: 11px; }

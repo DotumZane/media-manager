@@ -21,7 +21,7 @@ const settingNames = [
   "clamav_scan_root", "clamav_timeout", "radarr_url", "radarr_api_key", "radarr_import_root",
   "sonarr_url", "sonarr_api_key", "sonarr_import_root", "scan_interval",
   "settle_seconds", "import_retry_seconds", "min_free_gb", "vpn_check_container", "vpn_home_ip_source",
-  "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes",
+  "vpn_check_interval", "vpn_failure_threshold", "vpn_restart_after_minutes", "vpn_ha_watchdog_minutes",
   "notify_after_minutes", "qbittorrent_url", "qbittorrent_username", "qbittorrent_password",
   "plex_url", "plex_token", "prowlarr_url", "prowlarr_api_key", "pulsarr_url", "pulsarr_api_key",
   "transmission_url", "transmission_username", "transmission_password", "deluge_url", "deluge_password",
@@ -607,6 +607,10 @@ async function loadVpnData() {
     renderVpnContainers(response.containers || []);
     renderVpnStatus(response.status || {});
     setHaKeyState(Boolean(response.backup_key_set));
+    const seen = response.ha_last_seen ? new Date(response.ha_last_seen) : null;
+    document.querySelector("#vpn-ha-seen").textContent = seen
+      ? `Last check-in: ${seen.toLocaleString()}.`
+      : (response.backup_key_set ? "No check-in since Media Manager started." : "");
     warning.hidden = response.docker_available;
     if (!response.docker_available) {
       document.querySelector("#vpn-docker-warning-copy").textContent = response.message || "Set the Docker socket host path to /var/run/docker.sock in Unraid to load containers.";

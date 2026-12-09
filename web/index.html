@@ -406,6 +406,11 @@
                     <button class="button button-quiet" type="button" id="vpn-ha-remove" hidden>Remove key</button>
                     <span class="test-result" id="vpn-ha-result" aria-live="polite"></span>
                   </div>
+                  <label class="field vpn-ha-watchdog">
+                    <span>Stop the apps if Home Assistant goes quiet for</span>
+                    <div class="input-suffix"><input name="vpn_ha_watchdog_minutes" type="number" min="0" max="1440" required /><span>minutes</span></div>
+                    <small>0 turns this off. Have your WAN2 automation also send the current state every minute. If nothing arrives for this long, Media Manager can't tell whether the backup internet is on, so it stops the apps. They start again once Home Assistant checks in with "off" and the VPN check passes. <span id="vpn-ha-seen"></span></small>
+                  </label>
                   <div class="vpn-ha-setup" id="vpn-ha-setup" hidden>
                     <small>Copy this now: the key is shown only once. Add it to Home Assistant's <code>configuration.yaml</code> and restart Home Assistant. Then, in your WAN2 automation, add the action <code>rest_command.media_manager_backup_on</code>, and in the automation for when the main internet is back, <code>rest_command.media_manager_backup_off</code>.</small>
                     <textarea id="vpn-ha-yaml" rows="16" readonly spellcheck="false"></textarea>

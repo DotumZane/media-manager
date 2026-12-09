@@ -371,6 +371,33 @@ If Home Assistant already knows when your router switches to the backup connecti
 - **On:** the apps under **Containers to stop** stop straight away (no waiting for failed checks), with an "On backup internet: apps stopped" notification. They stay stopped while the backup internet is on, even after Media Manager restarts.
 - **Off:** they start again once the VPN check has passed for the **Stable for** time.
 - The key is shown once; Media Manager keeps only a fingerprint of it. **Replace key** makes the old one stop working, and wrong keys count toward the sign-in lockout. If Home Assistant never sends "off", **Re-arm after a stop** clears the signal (and, as always, doesn't start the apps).
+- **If Home Assistant goes quiet:** set **Stop the apps if Home Assistant goes quiet for** (0 is off) and have Home Assistant send the current state every minute as well as when it changes. If nothing arrives for that long (Home Assistant is down, or can't reach Media Manager), VPN Guard can't tell whether the backup internet is on, so it stops the apps. They start again once Home Assistant checks in with "off" and the VPN check passes for the **Stable for** time. Pick a time longer than a Home Assistant restart takes; 5 minutes suits most setups. An example automation:
+
+  ```yaml
+  alias: Media Manager - backup internet
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.unifi_network_internet_wan2_active_uplink
+    - trigger: time_pattern
+      minutes: "/1"
+  actions:
+    - choose:
+        - conditions:
+            - condition: state
+              entity_id: binary_sensor.unifi_network_internet_wan2_active_uplink
+              state: "on"
+          sequence:
+            - action: rest_command.media_manager_backup_on
+        - conditions:
+            - condition: state
+              entity_id: binary_sensor.unifi_network_internet_wan2_active_uplink
+              state: "off"
+          sequence:
+            - action: rest_command.media_manager_backup_off
+  mode: queued
+  ```
+
+  It sends nothing while the WAN2 sensor is unavailable, so the watchdog covers that too.
 - Home Assistant calls `POST /api/vpn/backup` with `Authorization: Bearer <key>` and `{"active": true}` or `{"active": false}`. VPN Guard has to be turned on.
 
 ### Turn it on

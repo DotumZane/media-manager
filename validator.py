@@ -72,6 +72,7 @@ def default_settings():
         "vpn_failure_threshold": "3",
         "vpn_auto_restart": False,
         "vpn_restart_after_minutes": "10",
+        "vpn_ha_watchdog_minutes": "0",
         "qbittorrent_url": os.getenv("QBITTORRENT_URL", ""),
         "qbittorrent_username": os.getenv("QBITTORRENT_USERNAME", ""),
         "qbittorrent_password": os.getenv("QBITTORRENT_PASSWORD", ""),
@@ -197,6 +198,7 @@ def normalize_settings(raw):
         ("vpn_check_interval", 5, 120),
         ("vpn_failure_threshold", 1, 10),
         ("vpn_restart_after_minutes", 1, 1440),
+        ("vpn_ha_watchdog_minutes", 0, 1440),
         ("notify_after_minutes", 1, 1440),
         ("min_free_gb", 0, 1_000_000),
         ("disc_quality", 0, 51),
@@ -207,6 +209,9 @@ def normalize_settings(raw):
             raise ValueError(f"{field.replace('_', ' ').capitalize()} must be a number.")
         if not minimum <= settings[field] <= maximum:
             raise ValueError(f"{field.replace('_', ' ').capitalize()} is outside the allowed range.")
+
+    if 0 < settings["vpn_ha_watchdog_minutes"] < 2:
+        raise ValueError("The Home Assistant check-in time must be 0 (off) or at least 2 minutes.")
 
     for field, label in (("radarr_url", "Radarr"), ("sonarr_url", "Sonarr"), ("qbittorrent_url", "qBittorrent"), ("plex_url", "Plex"),
                          ("prowlarr_url", "Prowlarr"), ("pulsarr_url", "Pulsarr"),
@@ -753,6 +758,38 @@ def home_ip():
 
 BACKUP_SIGNAL_FAILURE = "Home Assistant says the backup internet (WAN2) is on."
 BACKUP_KEY_FILE = STATE / "backup_signal_key.json"
+# When Home Assistant last checked in (time.time()), and the watchdog time it was
+# judged against. None means "not yet": the wait starts at the first look.
+HA_SEEN = {"at": None, "minutes": None}
+HA_SEEN_LOCK = threading.Lock()
+
+
+def ha_checked_in():
+    with HA_SEEN_LOCK:
+        HA_SEEN["at"] = time.time()
+
+
+def ha_quiet_minutes(settings):
+    """How many minutes Home Assistant has been quiet, once that's longer than the watchdog time; else 0."""
+    minutes = settings.get("vpn_ha_watchdog_minutes") or 0
+    if not minutes or not backup_key_set():
+        with HA_SEEN_LOCK:
+            HA_SEEN["minutes"] = 0     # turned back on later: the full wait starts again
+        return 0
+    now = time.time()
+    with HA_SEEN_LOCK:
+        # Just started, a new key, or the time was changed: give Home Assistant the full time.
+        if HA_SEEN["at"] is None or HA_SEEN["minutes"] not in (None, minutes):
+            HA_SEEN["at"] = now
+        HA_SEEN["minutes"] = minutes
+        quiet = now - HA_SEEN["at"]
+    return int(quiet // 60) if quiet > minutes * 60 else 0
+
+
+def ha_last_seen():
+    with HA_SEEN_LOCK:
+        at = HA_SEEN["at"]
+    return datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds") if at else ""
 
 
 def key_fingerprint(key):
@@ -775,6 +812,8 @@ def create_backup_key():
         json.dump({"sha256": key_fingerprint(key)}, handle)
     os.chmod(temp_name, 0o600)
     os.replace(temp_name, BACKUP_KEY_FILE)
+    with HA_SEEN_LOCK:
+        HA_SEEN["at"] = None     # a new key: give Home Assistant the full time to start checking in
     log("VPN GUARD: Created a new Home Assistant key; any older key stopped working.")
     return key
 
@@ -798,6 +837,7 @@ def backup_key_matches(header):
 
 def set_backup_signal(active):
     """Home Assistant says the backup internet is on or off. Returns (HTTP status, message)."""
+    ha_checked_in()
     with CONFIG_LOCK:
         enabled = CONFIG["vpn_enabled"]
     if not enabled:
@@ -813,8 +853,8 @@ def set_backup_signal(active):
         return 202, "Backup internet noted. Media Manager is stopping the apps VPN Guard protects."
     if was:
         log("VPN GUARD: Home Assistant says the backup internet is off.")
-    with HOME_IP_LOCK:
-        HOME_IP["checked"] = 0.0     # look the home IP up again on the next check
+        with HOME_IP_LOCK:
+            HOME_IP["checked"] = 0.0     # look the home IP up again on the next check
     return 200, "Back on the main internet. The apps start again once the VPN check passes for the Stable for time."
 
 
@@ -1181,7 +1221,7 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         message += " Stop errors: " + "; ".join(stop_errors)
     if cause == "backup" and stopped:
         message += (
-            f" They will start again once Home Assistant says the main internet is back and the VPN check passes "
+            f" They will start again once Home Assistant checks in to say the main internet is on and the VPN check passes "
             f"for {settings['vpn_restart_after_minutes']} minute(s)."
         )
     elif settings["vpn_auto_restart"] and stopped:
@@ -1221,6 +1261,13 @@ def run_vpn_check(trigger=True):
             if trigger and read_vpn_status().get("backup_signal"):
                 return record_vpn_failure(settings, containers, timestamp, BACKUP_SIGNAL_FAILURE,
                                           cause="backup", immediate=True)
+            quiet = ha_quiet_minutes(settings) if trigger else 0
+            if quiet:
+                return record_vpn_failure(
+                    settings, containers, timestamp,
+                    f"Home Assistant hasn't checked in for {quiet} minutes, so Media Manager can't tell "
+                    "whether the backup internet is on.",
+                    cause="backup", immediate=True)
             monitor = find_check_target(containers, settings["vpn_check_container"])
             if not monitor:
                 return set_vpn_status(
@@ -1320,6 +1367,8 @@ def run_vpn_recovery_check():
             monitor = find_check_target(containers, settings["vpn_check_container"])
             if status.get("backup_signal"):
                 reason = "Home Assistant says the backup internet is still on"
+            elif ha_quiet_minutes(settings):
+                reason = "Home Assistant hasn't checked in"
             elif not monitor:
                 reason = f"{check_name} was not found"
             elif not monitor["running"]:
@@ -1825,6 +1874,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                     ],
                     "status": read_vpn_status(),
                     "backup_key_set": backup_key_set(),
+                    "ha_last_seen": ha_last_seen(),
                 })
             except Exception as exc:
                 self.send_json(200, {
@@ -1833,6 +1883,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                     "containers": [],
                     "status": read_vpn_status(),
                     "backup_key_set": backup_key_set(),
+                    "ha_last_seen": ha_last_seen(),
                     "message": docker_connection_message(exc),
                 })
             return

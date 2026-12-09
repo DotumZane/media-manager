@@ -619,3 +619,95 @@ class HomeAssistantSignalTests(unittest.TestCase):
                                                      "cause": "starlink"}))
         self.mm.load_vpn_trip()
         self.assertEqual(self.status()["cause"], "backup")
+
+
+class HomeAssistantWatchdogTests(unittest.TestCase):
+    """With the watchdog on, Home Assistant going quiet stops the apps too."""
+
+    signal = HomeAssistantSignalTests.signal
+    status = HomeAssistantSignalTests.status
+
+    def setUp(self):
+        HomeAssistantSignalTests.setUp(self)
+        configure(self.mm, **dict(BASE, vpn_auto_restart=False, vpn_ha_watchdog_minutes=5))
+
+    def check(self, minutes=0):
+        self.clock.now += minutes * 60
+        if self.status().get("tripped"):
+            self.mm.run_vpn_recovery_check()
+        else:
+            self.mm.run_vpn_check(trigger=True)
+
+    def test_quiet_for_the_set_time_stops_the_apps(self):
+        self.check()              # the wait starts here
+        self.check(4)
+        self.assertEqual(self.docker.stopped, [], "4 quiet minutes is under the 5 set")
+        self.check(2)
+        self.assertEqual(sorted(self.docker.stopped), ["qbittorrent", "sonarr"])
+        self.assertEqual(self.status()["cause"], "backup")
+        self.assertIn("hasn't checked in for 6 minutes", self.status()["last_message"])
+
+    def test_check_ins_every_minute_keep_the_apps_running(self):
+        self.check()
+        for _ in range(20):
+            self.clock.now += 60
+            self.assertEqual(self.signal(False)[0], 200)
+            self.check()
+        self.assertEqual(self.docker.stopped, [])
+
+    def test_apps_restart_once_home_assistant_checks_in_again(self):
+        self.check()
+        self.check(6)
+        self.check(10)
+        self.assertEqual(self.docker.started, [])
+        self.assertIn("hasn't checked in", self.status()["last_message"])
+        for _ in range(11):       # Home Assistant back, checking in every minute
+            self.signal(False)
+            self.check(1)
+        self.assertEqual(sorted(self.docker.started), ["qbittorrent", "sonarr"])
+
+    def test_going_quiet_during_the_restart_countdown_resets_it(self):
+        self.check()
+        self.check(6)
+        self.signal(False)
+        self.check(1)
+        self.check(10)
+        self.assertEqual(self.docker.started, [])
+        self.assertIn("hasn't checked in", self.status()["last_message"])
+
+    def test_off_by_default_and_without_a_key(self):
+        configure(self.mm, vpn_ha_watchdog_minutes=0)
+        self.check()
+        self.check(60)
+        configure(self.mm, vpn_ha_watchdog_minutes=5)
+        self.mm.remove_backup_key()
+        self.check(60)
+        self.assertEqual(self.docker.stopped, [])
+        self.assertEqual(self.mm.default_settings()["vpn_ha_watchdog_minutes"], "0")
+
+    def test_turning_it_on_or_changing_the_time_gives_the_full_wait(self):
+        configure(self.mm, vpn_ha_watchdog_minutes=0)
+        self.check()
+        self.check(60)
+        configure(self.mm, vpn_ha_watchdog_minutes=5)
+        self.check()
+        self.check(4)
+        configure(self.mm, vpn_ha_watchdog_minutes=10)
+        self.check(9)
+        self.assertEqual(self.docker.stopped, [])
+
+    def test_a_new_key_gives_the_full_wait(self):
+        self.check()
+        self.clock.now += 4 * 60
+        self.key = self.mm.create_backup_key()
+        self.check(4)
+        self.assertEqual(self.docker.stopped, [])
+
+    def test_one_minute_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "at least 2 minutes"):
+            configure(self.mm, vpn_ha_watchdog_minutes=1)
+
+    def test_last_check_in_is_reported(self):
+        self.assertEqual(self.mm.ha_last_seen(), "")
+        self.signal(False)
+        self.assertTrue(self.mm.ha_last_seen())
