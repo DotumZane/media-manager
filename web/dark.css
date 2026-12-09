@@ -67,6 +67,9 @@ html[data-theme="dark"] .vpn-setup-more dt { color: #c7b7a4; }
 html[data-theme="dark"] .vpn-setup-more dd { color: #dad0c6; }
 html[data-theme="dark"] .vpn-docker-warning .vpn-docker-status { background: #181410; }
 html[data-theme="dark"] .vpn-restart-panel { border: 1px solid #3c443c; background: #222522; }
+html[data-theme="dark"] .vpn-ha-panel { border: 1px solid #3c443c; background: #222522; }
+html[data-theme="dark"] .vpn-ha-head small, html[data-theme="dark"] .vpn-ha-setup small { color: #a4aba7; }
+html[data-theme="dark"] .vpn-ha-setup textarea { border: 1px solid #414841; background: #262626; }
 html[data-theme="dark"] .vpn-state-pill.restarting { background: #1f1914; color: #d2a97e; }
 html[data-theme="dark"] .vpn-docker-warning .vpn-warning-security { border-top: 1px solid #5d4d39; color: #c7b7a4; }
 html[data-theme="dark"] .toggle-track { background: #0c0d0d; }

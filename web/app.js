@@ -601,6 +601,7 @@ async function loadVpnData() {
     const response = await requestJSON("/api/vpn");
     renderVpnContainers(response.containers || []);
     renderVpnStatus(response.status || {});
+    setHaKeyState(Boolean(response.backup_key_set));
     warning.hidden = response.docker_available;
     if (!response.docker_available) {
       document.querySelector("#vpn-docker-warning-copy").textContent = response.message || "Set the Docker socket host path to /var/run/docker.sock in Unraid to load containers.";
@@ -610,6 +611,71 @@ async function loadVpnData() {
     document.querySelector("#vpn-docker-warning-copy").textContent = error.message;
   }
 }
+
+function setHaKeyState(saved) {
+  const pill = document.querySelector("#vpn-ha-key-state");
+  pill.textContent = saved ? "Key set" : "No key";
+  pill.classList.toggle("saved", saved);
+  document.querySelector("#vpn-ha-remove").hidden = !saved;
+  document.querySelector("#vpn-ha-create").textContent = saved ? "Replace key" : "Create key";
+}
+
+function haYaml(key) {
+  const url = `${window.location.origin}/api/vpn/backup`;
+  const command = (active) => [
+    `  media_manager_backup_${active ? "on" : "off"}:`,
+    `    url: "${url}"`,
+    "    method: POST",
+    "    headers:",
+    `      Authorization: "Bearer ${key}"`,
+    '    content_type: "application/json"',
+    `    payload: '{"active": ${active}}'`,
+  ].join("\n");
+  return ["rest_command:", command(true), command(false)].join("\n");
+}
+
+document.querySelector("#vpn-ha-create").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const result = document.querySelector("#vpn-ha-result");
+  if (button.textContent === "Replace key" && !window.confirm("Replace the key? Home Assistant's current key stops working until you paste the new one.")) return;
+  button.disabled = true;
+  try {
+    const response = await requestJSON("/api/vpn/backup-key", { action: "create" });
+    document.querySelector("#vpn-ha-yaml").value = haYaml(response.key);
+    document.querySelector("#vpn-ha-setup").hidden = false;
+    setHaKeyState(true);
+    setResult(result, "Key created.", "success");
+  } catch (error) {
+    setResult(result, error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#vpn-ha-remove").addEventListener("click", async () => {
+  const result = document.querySelector("#vpn-ha-result");
+  if (!window.confirm("Remove the key? Home Assistant won't be able to tell Media Manager about the backup internet.")) return;
+  try {
+    await requestJSON("/api/vpn/backup-key", { action: "remove" });
+    document.querySelector("#vpn-ha-setup").hidden = true;
+    setHaKeyState(false);
+    setResult(result, "Key removed.", "success");
+  } catch (error) {
+    setResult(result, error.message, "error");
+  }
+});
+
+document.querySelector("#vpn-ha-copy").addEventListener("click", async () => {
+  const box = document.querySelector("#vpn-ha-yaml");
+  const result = document.querySelector("#vpn-ha-result");
+  try {
+    await navigator.clipboard.writeText(box.value);
+    setResult(result, "Copied.", "success");
+  } catch (error) {
+    box.select();
+    setResult(result, "Select the text and copy it yourself.", "error");
+  }
+});
 
 async function loadVpnStatus() {
   if (activePage !== "vpn-guard") return;

@@ -557,7 +557,7 @@ class StarlinkTests(unittest.TestCase):
         self.checks(1)
         self.assertEqual(sorted(self.docker.stopped), ["qbittorrent", "sonarr"])
         status = self.status()
-        self.assertEqual((status["tripped"], status["cause"]), (True, "starlink"))
+        self.assertEqual((status["tripped"], status["cause"]), (True, "backup"))
         self.assertIn("on Starlink", status["last_message"])
         self.assertIn("back on fiber", status["last_message"])
         self.assertEqual(self.notes, [("On backup internet: apps stopped", "warning")])
@@ -600,7 +600,7 @@ class StarlinkTests(unittest.TestCase):
         self.checks()
         self.mm.VPN_STATUS.update(tripped=False, cause="")
         self.mm.load_vpn_trip()
-        self.assertEqual((self.status()["tripped"], self.status()["cause"]), (True, "starlink"))
+        self.assertEqual((self.status()["tripped"], self.status()["cause"]), (True, "backup"))
 
     def test_check_container_must_keep_running(self):
         with self.assertRaises(ValueError) as caught:
@@ -623,3 +623,107 @@ class StarlinkTests(unittest.TestCase):
             self.assertFalse(mm.on_starlink("203.0.113.10"))
             self.assertFalse(mm.on_starlink("192.0.2.1"), "no name: not treated as Starlink")
             self.assertFalse(mm.on_starlink(""))
+
+
+class HomeAssistantSignalTests(unittest.TestCase):
+    """Home Assistant says the backup internet (WAN2) is on or off."""
+
+    def setUp(self):
+        import threading
+        self.mm = load_validator(self)
+        self.clock = FakeClock().install(self.mm)
+        server = self.mm.ThreadingHTTPServer(("127.0.0.1", 0), self.mm.SetupHandler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_address[1]}"
+        run_threads_inline(self.mm)
+        self.docker = FakeDocker(self.mm)
+        self.notes = []
+        self.mm.notify = lambda subject, description, importance="normal": self.notes.append(subject)
+        configure(self.mm, **dict(BASE, vpn_auto_restart=False))
+        self.key = self.mm.create_backup_key()
+
+    def signal(self, active, key=None):
+        import urllib.error
+        import urllib.request
+        request = urllib.request.Request(
+            self.base + "/api/vpn/backup", data=json.dumps({"active": active}).encode(),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {key or self.key}"})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    def status(self):
+        return self.mm.read_vpn_status()
+
+    def test_on_stops_the_apps_right_away(self):
+        code, body = self.signal(True)
+        self.assertEqual(code, 202, body)
+        self.assertEqual(sorted(self.docker.stopped), ["qbittorrent", "sonarr"], "no waiting for 3 failed checks")
+        self.assertEqual((self.status()["tripped"], self.status()["cause"]), (True, "backup"))
+        self.assertIn("Home Assistant says the backup internet", self.status()["last_message"])
+        self.assertEqual(self.notes, ["On backup internet: apps stopped"])
+
+    def test_apps_stay_stopped_until_off_then_restart_after_the_stable_time(self):
+        self.signal(True)
+        for _ in range(3):
+            self.clock.now += 600
+            self.mm.run_vpn_recovery_check()
+        self.assertEqual(self.docker.started, [])
+        self.assertIn("still on", self.status()["last_message"])
+        code, _ = self.signal(False)
+        self.assertEqual(code, 200)
+        self.mm.run_vpn_recovery_check()
+        self.clock.now += 600
+        self.mm.run_vpn_recovery_check()
+        self.assertEqual(sorted(self.docker.started), ["qbittorrent", "sonarr"])
+        self.assertFalse(self.status()["tripped"])
+
+    def test_a_check_while_the_signal_is_on_stops_again(self):
+        self.mm.set_vpn_status(backup_signal=True)
+        self.mm.run_vpn_check(trigger=True)
+        self.assertTrue(self.status()["tripped"])
+
+    def test_wrong_or_missing_key_is_refused(self):
+        code, body = self.signal(True, key="mm_wrong")
+        self.assertEqual(code, 401)
+        self.assertIn("Wrong or missing key", body["message"])
+        self.assertEqual(self.docker.stopped, [])
+        self.mm.remove_backup_key()
+        self.assertEqual(self.signal(True)[0], 401, "no key, no signal")
+        self.assertFalse(self.mm.backup_key_set())
+
+    def test_only_the_fingerprint_is_kept_and_a_new_key_replaces_the_old(self):
+        stored = self.mm.BACKUP_KEY_FILE.read_text()
+        self.assertNotIn(self.key, stored)
+        old, self.key = self.key, self.mm.create_backup_key()
+        self.assertEqual(self.signal(True, key=old)[0], 401)
+        self.assertEqual(self.signal(True)[0], 202)
+
+    def test_bad_body_is_explained(self):
+        code, body = self.signal("yes")
+        self.assertEqual(code, 400)
+        self.assertIn('"active": true', body["message"])
+
+    def test_vpn_guard_off_says_so(self):
+        configure(self.mm, vpn_enabled=False)
+        code, body = self.signal(True)
+        self.assertEqual(code, 409)
+        self.assertIn("VPN Guard is turned off", body["message"])
+
+    def test_signal_is_remembered_after_a_restart(self):
+        self.signal(True)
+        self.mm.VPN_STATUS.update(backup_signal=False, tripped=False)
+        self.mm.load_vpn_trip()
+        self.assertTrue(self.status()["backup_signal"])
+        self.assertTrue(self.status()["tripped"])
+
+    def test_a_stop_saved_by_1_21_0_still_restarts_on_fiber(self):
+        self.mm.VPN_TRIP_FILE.write_text(json.dumps({"tripped": True, "stopped_containers": ["qbittorrent"],
+                                                     "cause": "starlink"}))
+        self.mm.load_vpn_trip()
+        self.assertEqual(self.status()["cause"], "backup")

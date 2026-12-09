@@ -212,6 +212,12 @@ button { cursor: pointer; }
 .vpn-docker-warning .vpn-docker-status span:first-child { margin-right: 4px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 9px; }
 .vpn-restart-panel { display: flex; align-items: flex-end; gap: 20px; margin-top: 22px; padding: 15px; border: 1px solid #e7ece7; border-radius: 8px; background: #fbfcfb; }
 .vpn-restart-panel .toggle-field { flex: 1; margin: 0; }
+.vpn-ha-panel { display: grid; gap: 12px; margin-top: 22px; padding: 15px; border: 1px solid #e7ece7; border-radius: 8px; background: #fbfcfb; }
+.vpn-ha-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.vpn-ha-head strong { display: block; font-size: 13px; }
+.vpn-ha-head small, .vpn-ha-setup small { display: block; margin-top: 4px; color: #66706a; font-size: 11.5px; line-height: 1.45; }
+.vpn-ha-setup { display: grid; gap: 10px; justify-items: start; }
+.vpn-ha-setup textarea { width: 100%; box-sizing: border-box; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 10px; border: 1px solid #dfe5df; border-radius: 6px; background: #fff; color: inherit; resize: vertical; }
 .vpn-restart-minutes { width: 170px; flex: none; }
 @media (max-width: 760px) { .vpn-restart-panel { flex-direction: column; align-items: stretch; } .vpn-restart-minutes { width: auto; } }
 .vpn-state-pill.restarting { background: #fbf1e6; color: #a36b31; }

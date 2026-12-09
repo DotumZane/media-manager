@@ -789,6 +789,71 @@ def on_starlink(address):
 
 
 STARLINK_FAILURE = "Your home internet is on Starlink (the backup connection), not fiber."
+BACKUP_SIGNAL_FAILURE = "Home Assistant says the backup internet (WAN2) is on."
+BACKUP_KEY_FILE = STATE / "backup_signal_key.json"
+
+
+def key_fingerprint(key):
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def backup_key_set():
+    try:
+        return bool(json.loads(BACKUP_KEY_FILE.read_text(encoding="utf-8")).get("sha256"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def create_backup_key():
+    """A new key for Home Assistant, shown once; only its fingerprint is kept."""
+    key = "mm_" + secrets.token_urlsafe(24)
+    STATE.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=".key-", suffix=".tmp", dir=STATE)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"sha256": key_fingerprint(key)}, handle)
+    os.chmod(temp_name, 0o600)
+    os.replace(temp_name, BACKUP_KEY_FILE)
+    log("VPN GUARD: Created a new Home Assistant key; any older key stopped working.")
+    return key
+
+
+def remove_backup_key():
+    try:
+        BACKUP_KEY_FILE.unlink()
+    except FileNotFoundError:
+        pass
+    log("VPN GUARD: Removed the Home Assistant key.")
+
+
+def backup_key_matches(header):
+    scheme, _, key = str(header or "").partition(" ")
+    try:
+        expected = json.loads(BACKUP_KEY_FILE.read_text(encoding="utf-8")).get("sha256", "")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return bool(expected) and scheme.lower() == "bearer" and hmac.compare_digest(key_fingerprint(key.strip()), expected)
+
+
+def set_backup_signal(active):
+    """Home Assistant says the backup internet is on or off. Returns (HTTP status, message)."""
+    with CONFIG_LOCK:
+        enabled = CONFIG["vpn_enabled"]
+    if not enabled:
+        return 409, "VPN Guard is turned off in Media Manager, so nothing was stopped or started."
+    was = bool(read_vpn_status().get("backup_signal"))
+    since = datetime.now().astimezone().isoformat(timespec="seconds") if active else ""
+    set_vpn_status(backup_signal=active, backup_since=since if active != was else read_vpn_status().get("backup_since", ""))
+    save_vpn_trip()
+    if active:
+        if not was:
+            log("VPN GUARD: " + BACKUP_SIGNAL_FAILURE + " Stopping apps now.")
+        threading.Thread(target=run_vpn_check, args=(True,), name="backup-stop", daemon=True).start()
+        return 202, "Backup internet noted. Media Manager is stopping the apps VPN Guard protects."
+    if was:
+        log("VPN GUARD: Home Assistant says the backup internet is off.")
+    with HOME_IP_LOCK:
+        HOME_IP["checked"] = 0.0     # look the home IP up again on the next check
+    return 200, "Back on the main internet. The apps start again once the VPN check passes for the Stable for time."
 
 
 SELF_CHECK = "__media_manager__"
@@ -1044,6 +1109,8 @@ def save_vpn_trip():
             "stopped_containers": list(VPN_STATUS.get("stopped_containers") or []),
             "last_message": VPN_STATUS.get("last_message", ""),
             "cause": VPN_STATUS.get("cause", ""),
+            "backup_signal": bool(VPN_STATUS.get("backup_signal")),
+            "backup_since": VPN_STATUS.get("backup_since", ""),
         }
     try:
         fd, temp_name = tempfile.mkstemp(prefix=".vpn-", suffix=".tmp", dir=STATE)
@@ -1059,13 +1126,18 @@ def load_vpn_trip():
         data = json.loads(VPN_TRIP_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    if not isinstance(data, dict) or not data.get("tripped"):
+    if not isinstance(data, dict):
+        return
+    if data.get("backup_signal"):
+        with VPN_STATUS_LOCK:
+            VPN_STATUS.update(backup_signal=True, backup_since=str(data.get("backup_since") or ""))
+    if not data.get("tripped"):
         return
     stopped = [name for name in data.get("stopped_containers") or [] if isinstance(name, str)]
     with VPN_STATUS_LOCK:
         VPN_STATUS.update(
             state="tripped", tripped=True, stopped_containers=stopped,
-            cause="starlink" if data.get("cause") == "starlink" else "",
+            cause="backup" if data.get("cause") in ("backup", "starlink") else "",
             last_message=(str(data.get("last_message") or "VPN Guard had stopped apps.")
                           + " (Remembered after Media Manager restarted.)"),
         )
@@ -1102,7 +1174,7 @@ def start_container(container_id):
 
 
 def record_vpn_failure(settings, containers, timestamp, failure, check_address="", container_address="", trigger=True,
-                       cause=""):
+                       cause="", immediate=False):
     if not trigger:
         return set_vpn_status(
             state="warning", enabled=settings["vpn_enabled"], last_check=timestamp,
@@ -1118,7 +1190,7 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         check_ok=False,
         consecutive_failures=failures, last_message=failure,
     )
-    if failures < settings["vpn_failure_threshold"]:
+    if failures < settings["vpn_failure_threshold"] and not immediate:
         log(f"VPN GUARD: Check failed ({failures}/{settings['vpn_failure_threshold']}); confirming before stopping containers.")
         return read_vpn_status()
 
@@ -1145,7 +1217,7 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         message += " Stopped: " + ", ".join(stopped) + "."
     if stop_errors:
         message += " Stop errors: " + "; ".join(stop_errors)
-    if cause == "starlink" and stopped:
+    if cause == "backup" and stopped:
         message += (
             f" They will start again once the home internet has been back on fiber, with the VPN check passing, "
             f"for {settings['vpn_restart_after_minutes']} minute(s)."
@@ -1161,7 +1233,7 @@ def record_vpn_failure(settings, containers, timestamp, failure, check_address="
         recovery_started=0, restart_at="",
     )
     log("ERROR " + message)
-    if cause == "starlink":
+    if cause == "backup":
         notify("On backup internet: apps stopped", message, "warning")
     else:
         notify("VPN Guard stopped apps", message, "alert")
@@ -1184,6 +1256,9 @@ def run_vpn_check(trigger=True):
         timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
         try:
             containers = docker_container_records()
+            if trigger and read_vpn_status().get("backup_signal"):
+                return record_vpn_failure(settings, containers, timestamp, BACKUP_SIGNAL_FAILURE,
+                                          cause="backup", immediate=True)
             monitor = find_check_target(containers, settings["vpn_check_container"])
             if not monitor:
                 return set_vpn_status(
@@ -1220,7 +1295,7 @@ def run_vpn_check(trigger=True):
             if settings["vpn_stop_on_starlink"] and on_starlink(check_address):
                 return record_vpn_failure(
                     settings, containers, timestamp, STARLINK_FAILURE,
-                    check_address, container_address, trigger, cause="starlink",
+                    check_address, container_address, trigger, cause="backup",
                 )
             if check_address == container_address:
                 failure = f"{monitor['name']} is using your home internet IP, not the VPN."
@@ -1271,7 +1346,7 @@ def run_vpn_recovery_check():
         with CONFIG_LOCK:
             settings = dict(CONFIG)
         status = read_vpn_status()
-        starlink_stop = status.get("cause") == "starlink"
+        starlink_stop = status.get("cause") == "backup"
         if not status.get("tripped") or not (settings["vpn_auto_restart"] or starlink_stop):
             return status
         stopped_names = list(status.get("stopped_containers") or [])
@@ -1286,7 +1361,9 @@ def run_vpn_recovery_check():
         try:
             containers = docker_container_records()
             monitor = find_check_target(containers, settings["vpn_check_container"])
-            if not monitor:
+            if status.get("backup_signal"):
+                reason = "Home Assistant says the backup internet is still on"
+            elif not monitor:
                 reason = f"{check_name} was not found"
             elif not monitor["running"]:
                 reason = f"{check_name} is not running, so the VPN cannot be confirmed"
@@ -1298,7 +1375,7 @@ def run_vpn_recovery_check():
                     reason = "the VPN check could not complete"
                 if not reason and check_address == container_address:
                     reason = f"{check_name} is using your home internet IP"
-                if not reason and (starlink_stop or settings["vpn_stop_on_starlink"]) and on_starlink(check_address):
+                if not reason and settings["vpn_stop_on_starlink"] and on_starlink(check_address):
                     reason = "your home internet is still on Starlink"
         except Exception as exc:
             reason = docker_connection_message(exc)
@@ -1792,6 +1869,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                         for item in containers
                     ],
                     "status": read_vpn_status(),
+                    "backup_key_set": backup_key_set(),
                 })
             except Exception as exc:
                 self.send_json(200, {
@@ -1799,6 +1877,7 @@ class SetupHandler(BaseHTTPRequestHandler):
                     "docker_available": False,
                     "containers": [],
                     "status": read_vpn_status(),
+                    "backup_key_set": backup_key_set(),
                     "message": docker_connection_message(exc),
                 })
             return
@@ -1889,6 +1968,32 @@ class SetupHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True}, [("Set-Cookie", cookie_value)])
             return
 
+        if path == "/api/vpn/backup":
+            # Home Assistant's signal; it signs in with the key from the VPN Guard page, not a session.
+            client_ip = self.client_address[0]
+            retry_after = login_retry_after(client_ip)
+            if retry_after:
+                self.send_json(429, {"ok": False, "message": "Too many wrong keys. Try again later."},
+                               [("Retry-After", str(retry_after))])
+                return
+            if not backup_key_matches(self.headers.get("Authorization", "")):
+                record_login_failure(client_ip)
+                self.send_json(401, {"ok": False, "message": "Wrong or missing key. Create one on Media Manager's VPN Guard page."})
+                return
+            clear_login_failures(client_ip)
+            try:
+                payload = self.read_json()
+            except ValueError as exc:
+                self.send_json(400, {"ok": False, "message": str(exc)})
+                return
+            active = payload.get("active") if isinstance(payload, dict) else None
+            if not isinstance(active, bool):
+                self.send_json(400, {"ok": False, "message": 'Send {"active": true} or {"active": false}.'})
+                return
+            status, message = set_backup_signal(active)
+            self.send_json(status, {"ok": status < 400, "message": message})
+            return
+
         if path == "/api/logout":
             token = self.session_token()
             with SESSION_LOCK:
@@ -1939,14 +2044,23 @@ class SetupHandler(BaseHTTPRequestHandler):
                     self.send_json(200, {"ok": False, "message": f"Could not send: {message}"})
                 return
 
+            if path == "/api/vpn/backup-key":
+                if isinstance(payload, dict) and payload.get("action") == "remove":
+                    remove_backup_key()
+                    self.send_json(200, {"ok": True, "key_set": False})
+                else:
+                    self.send_json(200, {"ok": True, "key_set": True, "key": create_backup_key()})
+                return
+
             if path == "/api/vpn/rearm":
                 set_vpn_status(
                     state="waiting" if CONFIG["vpn_enabled"] else "disabled",
-                    enabled=CONFIG["vpn_enabled"], tripped=False, cause="",
+                    enabled=CONFIG["vpn_enabled"], tripped=False, cause="", backup_signal=False, backup_since="",
                     consecutive_failures=0, stopped_containers=[],
                     recovery_started=0, restart_at="",
                     last_message="VPN Guard re-armed. It will not restart stopped containers.",
                 )
+                save_vpn_trip()
                 log("VPN GUARD: Manually re-armed. Stopped containers were not restarted.")
                 self.send_json(200, {"ok": True, "status": read_vpn_status()})
                 return

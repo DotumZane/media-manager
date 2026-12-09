@@ -368,6 +368,15 @@ Without auto-restart, a stop lasts until you start the apps yourself and click *
 
 If your home internet fails over to Starlink when the fiber goes down, turn on **Also stop them when the home internet is on Starlink**. VPN Guard already looks up your home internet IP every 5 minutes; when that IP's DNS name is a Starlink one (for example `customer.tmpeazx1.isp.starlink.com`), it stops the same apps as a failed VPN check, so downloads don't use your backup data, and sends an "On backup internet: apps stopped" notification. Once the home internet has been back on fiber, with the VPN check passing, for the **Stable for** time, it starts them again, even with auto-restart off. The name is looked up with your server's own DNS; nothing new is contacted. The container you check has to keep running, so leave it out of **Containers to stop**.
 
+### Let Home Assistant say when the backup internet is on
+
+If Home Assistant already knows when your router switches to the backup connection (for example a UniFi WAN2 automation), it can tell VPN Guard directly, which is faster and surer than the Starlink check. On the VPN Guard page click **Create key**, copy the `rest_command` text it shows into Home Assistant's `configuration.yaml`, and restart Home Assistant. Then add the action `rest_command.media_manager_backup_on` to the automation that runs when the backup connection takes over, and `rest_command.media_manager_backup_off` to the one that runs when the main internet is back.
+
+- **On:** the apps under **Containers to stop** stop straight away (no waiting for failed checks), with an "On backup internet: apps stopped" notification. They stay stopped while the backup internet is on, even after Media Manager restarts.
+- **Off:** they start again once the VPN check has passed for the **Stable for** time.
+- The key is shown once; Media Manager keeps only a fingerprint of it. **Replace key** makes the old one stop working, and wrong keys count toward the sign-in lockout. If Home Assistant never sends "off", **Re-arm after a stop** clears the signal (and, as always, doesn't start the apps).
+- Home Assistant calls `POST /api/vpn/backup` with `Authorization: Bearer <key>` and `{"active": true}` or `{"active": false}`. VPN Guard has to be turned on.
+
 ### Turn it on
 
 Turn on **Enable VPN Guard**, click **Save changes**, then **Check now**. You should see your home IP and the checked IP, which should be different, and the status **Protected**.
