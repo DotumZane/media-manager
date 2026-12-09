@@ -466,6 +466,12 @@ function renderVpnStatus(status = {}) {
     status.home_ip_via ? "Home IP (via " + status.home_ip_via + ")" : "Home IP (Unraid)";
   document.querySelector("#vpn-container-ip").textContent = status.container_ip || "—";
   document.querySelector("#vpn-failure-count").textContent = String(status.consecutive_failures || 0);
+  showVpnDot(status);
+}
+
+// The VPN Guard dot in the sidebar, from any page.
+function showVpnDot(status = {}) {
+  const state = status.tripped ? (status.restart_at ? "restarting" : "tripped") : (status.state || "disabled");
   const indicator = document.querySelector("#vpn-nav-status");
   indicator.classList.remove("ready", "vpn-protected", "vpn-warning", "vpn-tripped", "vpn-waiting");
   if (state === "protected") indicator.classList.add("vpn-protected");
@@ -1473,7 +1479,70 @@ const setupChecks = [
   ].map(([test, name]) => ({ test, dot: `#${test}-nav-status`, good: `Connected to ${name}`, failure: "warning", optional: true })),
 ];
 
+// Apps VPN Guard has stopped, by container name; their sidebar dots say so straight away.
+let vpnStoppedApps = [];
+let vpnWatchSignature = null;
+
+function stoppedByVpnGuard(check) {
+  if (check.test === "paths") return false;
+  const keys = check.test === "jellyfin" ? ["jellyfin", "emby"] : [check.test];
+  return vpnStoppedApps.some((name) => keys.some((key) => name.toLowerCase().includes(key)));
+}
+
+function markStoppedApps() {
+  for (const check of setupChecks) {
+    const dot = document.querySelector(check.dot);
+    if (stoppedByVpnGuard(check)) {
+      dot.classList.remove("ready", "warning", "problem");
+      dot.classList.add("stopped");
+      dot.setAttribute("aria-label", "Stopped by VPN Guard");
+      dot.title = "Stopped by VPN Guard";
+    } else if (dot.classList.contains("stopped")) {
+      dot.classList.remove("stopped");
+      dot.setAttribute("aria-label", "Checking again");
+      dot.title = "Checking again";
+    }
+  }
+}
+
+async function watchVpnForSidebar() {
+  let status;
+  try {
+    status = (await requestJSON("/api/vpn/status")).status || {};
+  } catch (error) {
+    return;
+  }
+  showVpnDot(status);
+  vpnStoppedApps = status.tripped ? (status.stopped_containers || []) : [];
+  const signature = JSON.stringify([Boolean(status.tripped), vpnStoppedApps]);
+  const changed = vpnWatchSignature !== null && signature !== vpnWatchSignature;
+  vpnWatchSignature = signature;
+  markStoppedApps();
+  if (changed) checkSavedSetup();   // apps stopped or started: test the connections again now
+}
+
+window.setInterval(watchVpnForSidebar, 10000);
+
+let setupCheckRunning = false;
+let setupCheckAgain = false;
+
 async function checkSavedSetup() {
+  if (setupCheckRunning) {
+    setupCheckAgain = true;
+    return;
+  }
+  setupCheckRunning = true;
+  try {
+    do {
+      setupCheckAgain = false;
+      await runSetupChecks();
+    } while (setupCheckAgain);
+  } finally {
+    setupCheckRunning = false;
+  }
+}
+
+async function runSetupChecks() {
   for (const check of setupChecks) {
     const dot = document.querySelector(check.dot);
     let state = check.failure;
@@ -1495,6 +1564,7 @@ async function checkSavedSetup() {
     const label = state === "ready" ? check.good : !state ? "Not set up (optional)" : message || "Check failed";
     dot.setAttribute("aria-label", label);
     dot.title = label;
+    markStoppedApps();
   }
 }
 
@@ -1525,6 +1595,7 @@ for (const button of document.querySelectorAll("[data-go-page]")) {
 
 showPage("dashboard");
 loadSettings().then(checkSavedSetup);
+watchVpnForSidebar();
 
 // --- Discs ---------------------------------------------------------------
 
