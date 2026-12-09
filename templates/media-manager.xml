@@ -24,6 +24,9 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.23.0 (2026-12-09)
+- Removed the "Also stop them when the home internet is on Starlink" option from VPN Guard. Home Assistant's backup-internet signal does this job faster and more surely.
+
 ### 1.22.1 (2026-12-09)
 - Sidebar dots follow VPN Guard: apps it stops show a hollow red ring ("Stopped by VPN Guard") within about 10 seconds, on any page, and every dot is re-tested as soon as apps stop or start again. The VPN Guard dot now updates on every page, not only on the VPN Guard page.
 

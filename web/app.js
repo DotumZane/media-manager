@@ -175,7 +175,6 @@ function formSettings() {
   for (const name of settingNames) values[name] = form.elements[name].value.trim();
   values.vpn_enabled = form.elements.vpn_enabled.checked;
   values.vpn_auto_restart = form.elements.vpn_auto_restart.checked;
-  values.vpn_stop_on_starlink = form.elements.vpn_stop_on_starlink.checked;
   values.notify_enabled = form.elements.notify_enabled.checked;
   values.vpn_shutdown_containers = Array.from(
     document.querySelectorAll("[data-vpn-shutdown-container]:checked"),
@@ -881,7 +880,6 @@ function fillSettings(settings) {
   }
   form.elements.vpn_enabled.checked = Boolean(settings.vpn_enabled);
   form.elements.vpn_auto_restart.checked = Boolean(settings.vpn_auto_restart);
-  form.elements.vpn_stop_on_starlink.checked = Boolean(settings.vpn_stop_on_starlink);
   form.elements.notify_enabled.checked = Boolean(settings.notify_enabled);
   form.elements.notify_ready.checked = settings.notify_ready !== false;
   vpnConfigCheckContainer = settings.vpn_check_container || "";

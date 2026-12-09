@@ -393,19 +393,11 @@
                   </div>
                 </div>
 
-                <div class="vpn-restart-panel">
-                  <label class="toggle-field">
-                    <input name="vpn_stop_on_starlink" type="checkbox" />
-                    <span class="toggle-track" aria-hidden="true"></span>
-                    <span><strong>Also stop them when the home internet is on Starlink</strong><small>For a Starlink backup connection. When your fiber goes down and the home internet switches to Starlink, the same apps stop, so they don't use your backup data. They start again once you've been back on fiber for the time below. Starlink is recognised from the home IP's DNS name (…starlink.com); nothing new is contacted.</small></span>
-                  </label>
-                </div>
-
                 <div class="vpn-ha-panel">
                   <div class="vpn-ha-head">
                     <div>
                       <strong>Home Assistant can tell Media Manager about the backup internet</strong>
-                      <small>When your router switches to the backup connection (WAN2), a Home Assistant automation can send "on", and VPN Guard stops these apps within seconds. Send "off" when the main internet is back, and they start again after the time below. Works alongside the Starlink check above.</small>
+                      <small>When your router switches to the backup connection (WAN2), a Home Assistant automation can send "on", and VPN Guard stops these apps within seconds. Send "off" when the main internet is back, and they start again after the time below.</small>
                     </div>
                     <span class="saved-pill" id="vpn-ha-key-state">No key</span>
                   </div>
