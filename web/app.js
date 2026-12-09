@@ -336,6 +336,8 @@ function renderHistory(items) {
       media.append(createTextElement("small", "activity-error", item.import_error));
     } else if (item.import_state === "BLOCKED" && item.import_note) {
       media.append(createTextElement("small", "activity-error", item.import_note));
+    } else if (item.import_state === "IMPORTED" && item.import_note) {
+      media.append(createTextElement("small", "activity-hint", item.import_note));
     } else if (item.import_state === "QUEUED" && item.import_note) {
       media.append(createTextElement("small", "activity-hint", item.import_note));
     }

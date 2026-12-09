@@ -415,6 +415,8 @@ if "note" not in _import_columns:
     db.execute("ALTER TABLE imports ADD COLUMN note TEXT")
 if "imported_at" not in _import_columns:
     db.execute("ALTER TABLE imports ADD COLUMN imported_at REAL")
+# Look at blocked imports again soon after a start, not up to an hour later.
+db.execute("UPDATE imports SET last_attempt=0 WHERE state='BLOCKED'")
 
 db.execute("""
 CREATE TABLE IF NOT EXISTS downloads (
@@ -2896,6 +2898,44 @@ def arr_rejections(category, destination):
     return {name: reasons.get(name, []) for name in remaining}
 
 
+def arr_lookup(base_url, api_key, path):
+    request = urllib.request.Request(base_url + path, headers={"X-Api-Key": api_key, "Accept": "application/json"})
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.loads(response.read().decode("utf-8", "replace"))
+
+
+def already_in_library(category, job):
+    """For a blocked import: does Radarr/Sonarr already have it, imported some other way
+    (by hand, or from a different download)? Returns a note saying so, or "".
+
+    Sonarr counts only if every episode the release covers has a file; Radarr if the
+    movie has one. Any doubt (no match, no episodes, an error) means no.
+    """
+    name = Path(job).name
+    app, base_url, api_key, _command, _path = arr_details(category, Path(name))
+    if not base_url or not api_key:
+        return ""
+    try:
+        parsed = arr_lookup(base_url, api_key, f"/api/v3/parse?title={quote(name, safe='')}")
+        if not isinstance(parsed, dict):
+            return ""
+        if app == "Radarr":
+            movie = parsed.get("movie") or {}
+            return "Radarr already has this movie" if movie.get("hasFile") else ""
+        series = parsed.get("series") or {}
+        info = parsed.get("parsedEpisodeInfo") or {}
+        episodes = parsed.get("episodes") or []
+        if series.get("id") and info.get("fullSeason") and isinstance(info.get("seasonNumber"), int):
+            episodes = arr_lookup(base_url, api_key,
+                                  f"/api/v3/episode?seriesId={int(series['id'])}&seasonNumber={info['seasonNumber']}")
+        episodes = [item for item in episodes or [] if isinstance(item, dict)]
+        if episodes and all(item.get("hasFile") for item in episodes):
+            return f"Sonarr already has all {len(episodes)} episode{'s' if len(episodes) != 1 else ''}"
+    except Exception:
+        return ""
+    return ""
+
+
 def blocked_note(app, rejections):
     unique = []
     for texts in rejections.values():
@@ -5032,6 +5072,21 @@ def process_pending_imports():
             continue
 
         app = import_app(category)
+
+        if state == "BLOCKED":
+            have = already_in_library(category, job)
+            if have:
+                note = (f"{have}, so it was imported another way. The leftover files are still in "
+                        f"{destination}; delete them when you like.")
+                with DB_LOCK:
+                    db.execute(
+                        "UPDATE imports SET state='IMPORTED', imported_at=?, last_attempt=?, note=? WHERE signature=?",
+                        (now, now, note, signature),
+                    )
+                    db.execute("UPDATE jobs SET result='IMPORTED' WHERE signature=?", (signature,))
+                    db.commit()
+                log(f"IMPORT COMPLETE: {job}: {note}")
+                continue
 
         if state in ("QUEUED", "BLOCKED"):
             # The app accepted earlier requests but files are still here:

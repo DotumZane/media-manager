@@ -14,6 +14,9 @@ class FakeSonarr:
         self.folders_asked = []
         self.rejections = {}      # file name -> [reasons]
         self.manualimport_ok = True
+        self.parse = None         # what /api/v3/parse answers (None = 404)
+        self.season = []          # what /api/v3/episode answers
+        self.parsed = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -34,6 +37,13 @@ class FakeSonarr:
 
             def do_GET(self):
                 url = urlsplit(self.path)
+                if url.path == "/api/v3/parse":
+                    outer.parsed.append(parse_qs(url.query)["title"][0])
+                    return self.reply(200, outer.parse) if outer.parse is not None else self.reply(404, {})
+                if url.path == "/api/v3/episode":
+                    query = parse_qs(url.query)
+                    assert query == {"seriesId": ["7"], "seasonNumber": ["3"]}, query
+                    return self.reply(200, outer.season)
                 if url.path != "/api/v3/manualimport":
                     return self.reply(404, {})
                 if not outer.manualimport_ok:
@@ -139,3 +149,70 @@ class ImportResultTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportedAnotherWayTests(unittest.TestCase):
+    """A blocked import whose episodes Sonarr already has (imported by hand, or from
+    another download) counts as imported."""
+
+    setUp = ImportResultTests.setUp
+    row = ImportResultTests.row
+    round = ImportResultTests.round
+
+    def block(self):
+        self.round()
+        self.sonarr.rejections = {"S01E01.mkv": ["Invalid season or episode"],
+                                  "S01E02.mkv": ["Invalid season or episode"]}
+        self.round(300)
+        self.assertEqual(self.row()[0], "BLOCKED")
+
+    def season_pack(self, *has_files):
+        self.sonarr.parse = {"series": {"id": 7}, "parsedEpisodeInfo": {"seasonNumber": 3, "fullSeason": True},
+                             "episodes": []}
+        self.sonarr.season = [{"id": n, "hasFile": has} for n, has in enumerate(has_files)]
+
+    def test_full_season_in_sonarr_marks_it_imported(self):
+        self.block()
+        self.season_pack(True, True, True)
+        self.round(3600)
+        state, _, note = self.row()
+        self.assertEqual(state, "IMPORTED")
+        self.assertIn("Sonarr already has all 3 episodes", note)
+        self.assertIn("leftover files are still in", note)
+        self.assertEqual(self.sonarr.parsed[-1], "Show")
+        self.assertTrue((self.mm.QUARANTINE / "Pending" / "TV" / "Show" / "S01E01.mkv").exists(), "nothing deleted")
+        self.assertEqual(self.mm.db.execute("SELECT result FROM jobs WHERE signature='s1'").fetchone()[0], "IMPORTED")
+        self.assertNotIn("imports:blocked", self.mm.PROBLEMS)
+        item = self.mm.get_media_history(10, 0, "")["items"][0]
+        self.assertEqual(item["import_state"], "IMPORTED")
+
+    def test_a_missing_episode_keeps_it_blocked(self):
+        self.block()
+        self.season_pack(True, False, True)
+        self.round(3600)
+        self.assertEqual(self.row()[0], "BLOCKED")
+
+    def test_episodes_listed_by_parse_are_used_for_single_episodes(self):
+        self.block()
+        self.sonarr.parse = {"series": {"id": 7}, "parsedEpisodeInfo": {"seasonNumber": 1, "fullSeason": False},
+                             "episodes": [{"hasFile": True}]}
+        self.round(3600)
+        self.assertEqual(self.row()[0], "IMPORTED")
+
+    def test_no_match_or_no_episodes_keeps_it_blocked(self):
+        self.block()
+        self.sonarr.parse = {"parsedEpisodeInfo": {}, "episodes": []}
+        self.round(3600)
+        self.assertEqual(self.row()[0], "BLOCKED")
+
+    def test_only_checked_once_blocked(self):
+        self.season_pack(True, True)
+        self.round()
+        self.assertEqual(self.sonarr.parsed, [], "a normal import isn't second-guessed")
+
+    def test_a_restart_rechecks_blocked_imports_right_away(self):
+        self.block()
+        self.mm.db.execute("UPDATE imports SET last_attempt=0 WHERE state='BLOCKED'")   # as at start-up
+        self.season_pack(True, True)
+        self.round(1)
+        self.assertEqual(self.row()[0], "IMPORTED")
