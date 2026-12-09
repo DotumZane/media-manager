@@ -1324,6 +1324,10 @@ function dashRow(item, plexOn) {
     if (stage.state === "current") {
       const fraction = stage.key === "downloading" ? Math.max(0.04, item.progress || 0) : 0.5;
       fill.style.width = `${Math.round(fraction * 100)}%`;
+    } else if (stage.key === "downloading" && item.kind !== "request" && ["warning", "error"].includes(stage.state)) {
+      // A stalled or failing download: keep the colour, but fill only as far as it got.
+      step.classList.add("dash-step-partial");
+      fill.style.width = `${Math.round(Math.max(0.04, item.progress || 0) * 100)}%`;
     }
     step.append(fill, createTextElement("small", "", stage.label));
     track.append(step);

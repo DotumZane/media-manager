@@ -472,6 +472,9 @@ button { cursor: pointer; }
 .dash-step-warning small { color: #a36b31; }
 .dash-step-error::before { background: #d06d62; }
 .dash-step-error small { color: #b5564d; }
+.dash-step-partial::before { background: #e3e9e4; }
+.dash-step-warning > span { background: #d3a05e; }
+.dash-step-error > span { background: #d06d62; }
 .dash-step-skip::before { background: repeating-linear-gradient(90deg, #e3e9e4 0 6px, transparent 6px 10px); }
 .dash-row-status { margin: 9px 0 0; color: #3d4b43; font-size: 12px; line-height: 1.5; }
 .dash-row.level-warning .dash-row-status { color: #8a5a22; }

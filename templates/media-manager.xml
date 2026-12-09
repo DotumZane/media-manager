@@ -24,6 +24,8 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.24.2 (2026-12-09)
+- Dashboard: a stalled download's bar stays yellow but fills only as far as it has downloaded, instead of showing full.
 ### 1.24.1 (2026-12-09)
 - Tidier VPN Guard page: status and buttons, How it checks, What it stops, and Home Assistant are now separate cards. Home Assistant's last check-in time updates live.
 ### 1.24.0 (2026-12-09)
