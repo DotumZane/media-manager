@@ -5076,8 +5076,15 @@ def process_pending_imports():
         if state == "BLOCKED":
             have = already_in_library(category, job)
             if have:
-                note = (f"{have}, so it was imported another way. The leftover files are still in "
-                        f"{destination}; delete them when you like.")
+                note = f"{have} from another download, so this copy wasn't needed and was deleted."
+                try:
+                    pending_root = (QUARANTINE / "Pending").resolve()
+                    if pending_root not in destination.resolve().parents:
+                        raise OSError("not inside the Pending folder")
+                    shutil.rmtree(destination)
+                except OSError as exc:
+                    note = (f"{have} from another download. The leftover copy couldn't be deleted ({exc}); "
+                            f"it's still in {destination}.")
                 with DB_LOCK:
                     db.execute(
                         "UPDATE imports SET state='IMPORTED', imported_at=?, last_attempt=?, note=? WHERE signature=?",

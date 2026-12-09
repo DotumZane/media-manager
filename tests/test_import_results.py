@@ -178,9 +178,10 @@ class ImportedAnotherWayTests(unittest.TestCase):
         state, _, note = self.row()
         self.assertEqual(state, "IMPORTED")
         self.assertIn("Sonarr already has all 3 episodes", note)
-        self.assertIn("leftover files are still in", note)
+        self.assertIn("was deleted", note)
         self.assertEqual(self.sonarr.parsed[-1], "Show")
-        self.assertTrue((self.mm.QUARANTINE / "Pending" / "TV" / "Show" / "S01E01.mkv").exists(), "nothing deleted")
+        self.assertFalse((self.mm.QUARANTINE / "Pending" / "TV" / "Show").exists(), "leftover copy deleted")
+        self.assertTrue((self.mm.QUARANTINE / "Pending" / "TV").exists(), "only that folder")
         self.assertEqual(self.mm.db.execute("SELECT result FROM jobs WHERE signature='s1'").fetchone()[0], "IMPORTED")
         self.assertNotIn("imports:blocked", self.mm.PROBLEMS)
         item = self.mm.get_media_history(10, 0, "")["items"][0]
@@ -191,6 +192,20 @@ class ImportedAnotherWayTests(unittest.TestCase):
         self.season_pack(True, False, True)
         self.round(3600)
         self.assertEqual(self.row()[0], "BLOCKED")
+        self.assertTrue((self.mm.QUARANTINE / "Pending" / "TV" / "Show" / "S01E01.mkv").exists(), "nothing deleted")
+
+    def test_never_deletes_outside_the_pending_folder(self):
+        outside = self.mm.QUARANTINE / "Elsewhere"
+        outside.mkdir()
+        (outside / "keep.mkv").write_text("x")
+        self.block()
+        self.mm.db.execute("UPDATE imports SET destination=?", (str(outside),))
+        self.season_pack(True, True)
+        self.round(3600)
+        state, _, note = self.row()
+        self.assertEqual(state, "IMPORTED")
+        self.assertIn("couldn't be deleted", note)
+        self.assertTrue((outside / "keep.mkv").exists())
 
     def test_episodes_listed_by_parse_are_used_for_single_episodes(self):
         self.block()
