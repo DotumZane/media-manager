@@ -211,17 +211,19 @@ button { cursor: pointer; }
 .vpn-setup-more dd { margin: 0; color: #473a2c; }
 .vpn-docker-warning .vpn-docker-status { padding: 8px 10px; border-radius: 6px; background: #f8ecdd; font-size: 11px; }
 .vpn-docker-warning .vpn-docker-status span:first-child { margin-right: 4px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; font-size: 9px; }
-.vpn-restart-panel { display: flex; align-items: flex-end; gap: 20px; margin-top: 22px; padding: 15px; border: 1px solid #e7ece7; border-radius: 8px; background: #fbfcfb; }
-.vpn-restart-panel .toggle-field { flex: 1; margin: 0; }
-.vpn-ha-panel { display: grid; gap: 12px; margin-top: 22px; padding: 15px; border: 1px solid #e7ece7; border-radius: 8px; background: #fbfcfb; }
-.vpn-ha-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.vpn-ha-head strong { display: block; font-size: 13px; }
-.vpn-ha-head small, .vpn-ha-setup small { display: block; margin-top: 4px; color: #66706a; font-size: 11.5px; line-height: 1.45; }
-.vpn-ha-setup { display: grid; gap: 10px; justify-items: start; }
+.settings-page[data-settings-page="vpn-guard"] .settings-card { min-height: 0; }
+.settings-page[data-settings-page="vpn-guard"] .settings-card + .settings-card { margin-top: 18px; }
+.vpn-restart-row { display: flex; align-items: flex-end; gap: 20px; margin-top: 22px; padding-top: 20px; border-top: 1px solid #edf1ed; }
+.vpn-restart-row .toggle-field { flex: 1; margin: 0; }
+.vpn-ha-pill { margin-left: auto; align-self: flex-start; }
+.vpn-ha-setup small { display: block; color: #66706a; font-size: 11.5px; line-height: 1.45; }
+.vpn-ha-setup { display: grid; gap: 10px; justify-items: start; margin-top: 16px; }
+.vpn-ha-watchdog { margin-top: 22px; }
+.vpn-ha-seen:empty { display: none; }
 .vpn-ha-setup textarea { width: 100%; box-sizing: border-box; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 10px; border: 1px solid #dfe5df; border-radius: 6px; background: #fff; color: inherit; resize: vertical; }
 .vpn-restart-minutes { width: 170px; flex: none; }
 .vpn-ha-watchdog .input-suffix { max-width: 170px; }
-@media (max-width: 760px) { .vpn-restart-panel { flex-direction: column; align-items: stretch; } .vpn-restart-minutes { width: auto; } }
+@media (max-width: 760px) { .vpn-restart-row { flex-direction: column; align-items: stretch; } .vpn-restart-minutes { width: auto; } }
 .vpn-state-pill.restarting { background: #fbf1e6; color: #a36b31; }
 .vpn-docker-warning .vpn-warning-security { padding-top: 9px; border-top: 1px solid #ead9c4; color: #715b42; font-size: 11px; }
 .toggle-field { display: flex; align-items: center; gap: 11px; margin: 4px 0 22px; cursor: pointer; }
@@ -245,13 +247,10 @@ button { cursor: pointer; }
 .vpn-container-choice span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vpn-container-choice small { color: #68766e; font-size: 10px; }
 .vpn-list-empty { display: block; padding: 11px 4px; color: #68766e; font-size: 11px; font-weight: 400; line-height: 1.5; }
-.vpn-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; padding-top: 17px; border-top: 1px solid #edf1ed; }
+.vpn-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; padding-top: 17px; border-top: 1px solid #edf1ed; }
 .vpn-check-note { margin: 9px 0 0; color: #68766e; font-size: 10px; line-height: 1.5; }
 .button-quiet { border-color: transparent; background: transparent; color: #78847d; }
 .button-quiet:hover:not(:disabled) { background: #f5f7f5; color: #48574e; }
-.vpn-security-note { display: flex; flex-direction: column; gap: 4px; margin-top: 15px; padding: 10px 12px; border: 1px solid #e8ece8; border-radius: 7px; background: #f9fbf9; }
-.vpn-security-note strong { color: #4c5a52; font-size: 11px; }
-.vpn-security-note span { color: #5f6d65; font-size: 11px; line-height: 1.5; }
 
 .activity-card { padding: 23px 25px 16px; border: 1px solid #e4e9e4; border-radius: 11px; background: #fff; box-shadow: 0 11px 32px rgba(31,54,42,.045); }
 .activity-heading { display: flex; align-items: center; gap: 12px; padding-bottom: 17px; border-bottom: 1px solid #edf1ed; }

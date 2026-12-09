@@ -360,88 +360,95 @@
                   <span><strong>Enable VPN Guard</strong><small>Checks in the background while the selected check container is running.</small></span>
                 </label>
 
+                <div class="vpn-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" id="vpn-check-now">Check now</button>
+                    <button class="button button-secondary" type="button" id="vpn-refresh-containers">Refresh container list</button>
+                    <span class="test-result" id="vpn-action-result" aria-live="polite"></span>
+                  </div>
+                  <button class="button button-quiet" type="button" id="vpn-rearm">Re-arm after a stop</button>
+                </div>
+                <p class="vpn-check-note">Check now runs a live check, so it can stop apps. Re-arm clears a stop so checks continue, but never starts apps.</p>
+              </div>
+
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">⌕</div>
+                  <div><h2>How it checks</h2><p>VPN Guard compares a container's public IP with your home internet IP. If they match, the VPN isn't working.</p></div>
+                </div>
                 <div class="field-grid two vpn-fields">
                   <label class="field">
                     <span>Container to check</span>
                     <select name="vpn_check_container" id="vpn-check-container" required>
                       <option value="">Loading containers…</option>
                     </select>
-                    <small id="vpn-check-note-container">Usually qBittorrent. Its public IP must differ from your home internet IP, which Media Manager looks up from the Unraid host. The container needs curl and sh.</small>
-                    <small id="vpn-check-note-self" hidden>Checks Media Manager's own connection. Use this only when Media Manager is on the same VPN-routed network as the apps you protect (for example the same custom Unraid network). It keeps checking while your apps are stopped, so auto-restart works. If your apps use their own VPN, such as gluetun or a VPN built into qBittorrent, choose that container instead.</small>
-                  </label>
-                  <label class="field">
-                    <span>Check every</span>
-                    <div class="input-suffix"><input name="vpn_check_interval" type="number" min="5" max="120" required /><span>seconds</span></div>
-                    <small>Unraid’s regular watchdog used a 5 second interval.</small>
-                  </label>
-                  <label class="field">
-                    <span>Failures before stopping</span>
-                    <div class="input-suffix"><input name="vpn_failure_threshold" type="number" min="1" max="10" required /><span>checks</span></div>
-                    <small>Three checks helps avoid a shutdown from one brief lookup failure.</small>
+                    <small id="vpn-check-note-container">Usually qBittorrent. The container needs curl and sh.</small>
+                    <small id="vpn-check-note-self" hidden>Checks Media Manager's own connection. Use this only when Media Manager is on the same VPN-routed network as the apps you protect. It keeps checking while your apps are stopped, so auto-restart works. If your apps use their own VPN, such as gluetun, choose that container instead.</small>
                   </label>
                   <label class="field">
                     <span>Look up the home IP through</span>
                     <select name="vpn_home_ip_source" id="vpn-home-ip-source">
                       <option value="">Automatic (recommended)</option>
                     </select>
-                    <small>To compare, Media Manager needs your home internet IP. Automatic asks a container that already runs on Unraid's host network, such as Plex, so nothing new is created. If there isn't one, it briefly runs a small helper container instead. The container needs curl or wget.</small>
+                    <small>Automatic asks a container on Unraid's host network, such as Plex. If there isn't one, it briefly runs a small helper container. The container needs curl or wget.</small>
                   </label>
-                  <div class="field">
-                    <span>Containers to stop</span>
-                    <small>Select the apps that should stop if the VPN check fails. With auto-restart on, leave the container you check running.</small>
-                    <div class="vpn-container-list" id="vpn-shutdown-list"><span class="vpn-list-empty">Loading containers…</span></div>
-                  </div>
-                </div>
-
-                <div class="vpn-ha-panel">
-                  <div class="vpn-ha-head">
-                    <div>
-                      <strong>Home Assistant can tell Media Manager about the backup internet</strong>
-                      <small>When your router switches to the backup connection (WAN2), a Home Assistant automation can send "on", and VPN Guard stops these apps within seconds. Send "off" when the main internet is back, and they start again after the time below.</small>
-                    </div>
-                    <span class="saved-pill" id="vpn-ha-key-state">No key</span>
-                  </div>
-                  <div class="action-group">
-                    <button class="button button-secondary" type="button" id="vpn-ha-create">Create key</button>
-                    <button class="button button-quiet" type="button" id="vpn-ha-remove" hidden>Remove key</button>
-                    <span class="test-result" id="vpn-ha-result" aria-live="polite"></span>
-                  </div>
-                  <label class="field vpn-ha-watchdog">
-                    <span>Stop the apps if Home Assistant goes quiet for</span>
-                    <div class="input-suffix"><input name="vpn_ha_watchdog_minutes" type="number" min="0" max="1440" required /><span>minutes</span></div>
-                    <small>0 turns this off. Have your WAN2 automation also send the current state every minute. If nothing arrives for this long, Media Manager can't tell whether the backup internet is on, so it stops the apps. They start again once Home Assistant checks in with "off" and the VPN check passes. <span id="vpn-ha-seen"></span></small>
+                  <label class="field">
+                    <span>Check every</span>
+                    <div class="input-suffix"><input name="vpn_check_interval" type="number" min="5" max="120" required /><span>seconds</span></div>
                   </label>
-                  <div class="vpn-ha-setup" id="vpn-ha-setup" hidden>
-                    <small>Copy this now: the key is shown only once. Add it to Home Assistant's <code>configuration.yaml</code> and restart Home Assistant. Then, in your WAN2 automation, add the action <code>rest_command.media_manager_backup_on</code>, and in the automation for when the main internet is back, <code>rest_command.media_manager_backup_off</code>.</small>
-                    <textarea id="vpn-ha-yaml" rows="16" readonly spellcheck="false"></textarea>
-                    <button class="button button-secondary" type="button" id="vpn-ha-copy">Copy</button>
-                  </div>
+                  <label class="field">
+                    <span>Failures before stopping</span>
+                    <div class="input-suffix"><input name="vpn_failure_threshold" type="number" min="1" max="10" required /><span>checks</span></div>
+                    <small>3 avoids a stop from one brief lookup failure.</small>
+                  </label>
                 </div>
+              </div>
 
-                <div class="vpn-restart-panel">
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">⏻</div>
+                  <div><h2>What it stops</h2><p>The apps to stop when the VPN check fails, and whether to start them again.</p></div>
+                </div>
+                <div class="field">
+                  <span>Containers to stop</span>
+                  <div class="vpn-container-list" id="vpn-shutdown-list"><span class="vpn-list-empty">Loading containers…</span></div>
+                  <small>With auto-restart on, leave the container you check running.</small>
+                </div>
+                <div class="vpn-restart-row">
                   <label class="toggle-field">
                     <input name="vpn_auto_restart" type="checkbox" />
                     <span class="toggle-track" aria-hidden="true"></span>
-                    <span><strong>Restart apps when the VPN is stable again</strong><small>After a stop, keep checking. Once the check passes every time for the set time, start the apps VPN Guard stopped. Any failed check restarts the countdown.</small></span>
+                    <span><strong>Restart apps when the VPN is stable again</strong><small>Once every check passes for the set time, VPN Guard starts the apps it stopped. Any failed check starts the countdown over. With this off, start the apps yourself and click Re-arm after a stop.</small></span>
                   </label>
                   <label class="field vpn-restart-minutes">
                     <span>Stable for</span>
                     <div class="input-suffix"><input name="vpn_restart_after_minutes" type="number" min="1" max="1440" required /><span>minutes</span></div>
                   </label>
                 </div>
+              </div>
 
-                <div class="vpn-actions">
-                  <div class="action-group">
-                    <button class="button button-secondary" type="button" id="vpn-refresh-containers">Refresh container list</button>
-                    <button class="button button-secondary" type="button" id="vpn-check-now">Check now</button>
-                    <span class="test-result" id="vpn-action-result" aria-live="polite"></span>
-                  </div>
-                  <button class="button button-quiet" type="button" id="vpn-rearm">Re-arm after a stop</button>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">⌂</div>
+                  <div><h2>Home Assistant</h2><p>When your router switches to the backup internet (WAN2), Home Assistant can tell VPN Guard to stop the apps within seconds. Backup stops always restart once Home Assistant says the main internet is back and the VPN is stable.</p></div>
+                  <span class="saved-pill vpn-ha-pill" id="vpn-ha-key-state">No key</span>
                 </div>
-
-                <p class="vpn-check-note">When VPN Guard is enabled, Check now counts as a live check and can trigger the shutdown rule.</p>
-
-                <div class="vpn-security-note"><strong>After a stop</strong><span>With auto-restart on, VPN Guard starts the stopped apps itself once the VPN is stable. Otherwise, start them yourself and click Re-arm after a stop so checks continue. Re-arming never starts apps.</span></div>
+                <div class="action-group">
+                  <button class="button button-secondary" type="button" id="vpn-ha-create">Create key</button>
+                  <button class="button button-quiet" type="button" id="vpn-ha-remove" hidden>Remove key</button>
+                  <span class="test-result" id="vpn-ha-result" aria-live="polite"></span>
+                </div>
+                <div class="vpn-ha-setup" id="vpn-ha-setup" hidden>
+                  <small>Copy this now: the key is shown only once. Add it to Home Assistant's <code>configuration.yaml</code> and restart Home Assistant. Then make an automation that runs <code>rest_command.media_manager_backup_on</code> when WAN2 is active and <code>rest_command.media_manager_backup_off</code> when it isn't, every minute as well as when it changes. The README has an example.</small>
+                  <textarea id="vpn-ha-yaml" rows="16" readonly spellcheck="false"></textarea>
+                  <button class="button button-secondary" type="button" id="vpn-ha-copy">Copy</button>
+                </div>
+                <label class="field vpn-ha-watchdog">
+                  <span>Stop the apps if Home Assistant goes quiet for</span>
+                  <div class="input-suffix"><input name="vpn_ha_watchdog_minutes" type="number" min="0" max="1440" required /><span>minutes</span></div>
+                  <small>0 turns this off. If Home Assistant doesn't check in for this long, VPN Guard can't tell whether the backup internet is on, so it stops the apps.</small>
+                  <small class="vpn-ha-seen" id="vpn-ha-seen"></small>
+                </label>
               </div>
             </section>
             <section class="settings-page" data-settings-page="qbittorrent" hidden>

@@ -1902,7 +1902,7 @@ class SetupHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True, **build_dashboard(settings)})
             return
         if path == "/api/vpn/status":
-            self.send_json(200, {"ok": True, "status": read_vpn_status()})
+            self.send_json(200, {"ok": True, "status": read_vpn_status(), "ha_last_seen": ha_last_seen()})
             return
         if path in ("/api/history", "/api/activity"):
             try:

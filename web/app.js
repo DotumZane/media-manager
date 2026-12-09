@@ -607,10 +607,7 @@ async function loadVpnData() {
     renderVpnContainers(response.containers || []);
     renderVpnStatus(response.status || {});
     setHaKeyState(Boolean(response.backup_key_set));
-    const seen = response.ha_last_seen ? new Date(response.ha_last_seen) : null;
-    document.querySelector("#vpn-ha-seen").textContent = seen
-      ? `Last check-in: ${seen.toLocaleString()}.`
-      : (response.backup_key_set ? "No check-in since Media Manager started." : "");
+    showHaSeen(response.ha_last_seen);
     warning.hidden = response.docker_available;
     if (!response.docker_available) {
       document.querySelector("#vpn-docker-warning-copy").textContent = response.message || "Set the Docker socket host path to /var/run/docker.sock in Unraid to load containers.";
@@ -619,6 +616,13 @@ async function loadVpnData() {
     warning.hidden = false;
     document.querySelector("#vpn-docker-warning-copy").textContent = error.message;
   }
+}
+
+function showHaSeen(lastSeen) {
+  const keySet = document.querySelector("#vpn-ha-key-state").classList.contains("saved");
+  document.querySelector("#vpn-ha-seen").textContent = lastSeen
+    ? `Last check-in: ${new Date(lastSeen).toLocaleString()}.`
+    : (keySet ? "No check-in since Media Manager started." : "");
 }
 
 function setHaKeyState(saved) {
@@ -691,6 +695,7 @@ async function loadVpnStatus() {
   try {
     const response = await requestJSON("/api/vpn/status");
     renderVpnStatus(response.status || {});
+    showHaSeen(response.ha_last_seen);
   } catch (error) {
     renderVpnStatus({ state: "unavailable", last_message: error.message });
   }
