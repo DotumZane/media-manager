@@ -960,6 +960,11 @@ def notify(subject, description, importance="normal"):
 
 PROBLEMS_LOCK = threading.Lock()
 PROBLEMS = {}
+# A torrent can flip between stalled and moving all day. Warn about each
+# download once a day at most, and skip the "Resolved" note for the quiet ones.
+REPEAT_QUIET_SECONDS = 24 * 3600
+REPEAT_QUIET_PREFIXES = ("download:",)
+LAST_NOTIFIED = {}
 
 
 def problem_set(key, title, detail):
@@ -976,7 +981,7 @@ def problem_set(key, title, detail):
 def problem_clear(key, recovered_message):
     with PROBLEMS_LOCK:
         current = PROBLEMS.pop(key, None)
-    if current and current["notified"]:
+    if current and current["notified"] and not current.get("quiet"):
         notify(f"Resolved: {current['title']}", recovered_message, "normal")
 
 
@@ -987,10 +992,17 @@ def check_problems():
     due = []
     now = time.time()
     with PROBLEMS_LOCK:
-        for problem in PROBLEMS.values():
+        for key, problem in PROBLEMS.items():
             if not problem["notified"] and now - problem["since"] >= after:
                 problem["notified"] = True
+                if key.startswith(REPEAT_QUIET_PREFIXES):
+                    if now - LAST_NOTIFIED.get(key, 0) < REPEAT_QUIET_SECONDS:
+                        problem["quiet"] = True
+                        continue
+                    LAST_NOTIFIED[key] = now
                 due.append(dict(problem))
+        for key in [k for k, at in LAST_NOTIFIED.items() if now - at >= REPEAT_QUIET_SECONDS]:
+            del LAST_NOTIFIED[key]
     for problem in due:
         minutes = max(1, int((now - problem["since"]) // 60))
         notify(problem["title"], f"{problem['detail']} (for {minutes} minute{'s' if minutes != 1 else ''})", "warning")

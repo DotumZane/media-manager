@@ -92,6 +92,37 @@ class ProblemTests(unittest.TestCase):
         self.mm.problem_clear("clamav", "ClamAV is scanning downloads again.")
         self.assertEqual(self.sent[-1], ("Resolved: ClamAV is not scanning", "ClamAV is scanning downloads again.", "normal"))
 
+    def stall_for(self, minutes, key="download:abc"):
+        self.mm.problem_set(key, "Download stalled: Outback Opal Hunters", "Stalled")
+        self.clock.now += minutes * 60
+        self.mm.check_problems()
+
+    def test_flapping_download_warns_once_a_day(self):
+        self.stall_for(16)
+        self.assertEqual(len(self.sent), 1)
+        self.mm.problem_clear("download:abc", "moving again")
+        self.assertEqual(self.sent[-1][0], "Resolved: Download stalled: Outback Opal Hunters")
+        for _ in range(5):
+            self.stall_for(16)
+            self.mm.problem_clear("download:abc", "moving again")
+        self.assertEqual(len(self.sent), 2, "no new warnings or resolved notes while it keeps flapping")
+        self.clock.now += 24 * 3600
+        self.stall_for(16)
+        self.assertEqual(len(self.sent), 3, "warns again the next day")
+
+    def test_each_download_gets_its_own_warning(self):
+        self.stall_for(16, "download:one")
+        self.stall_for(16, "download:two")
+        self.assertEqual(len(self.sent), 2)
+
+    def test_other_problems_still_warn_each_time(self):
+        for _ in range(2):
+            self.mm.problem_set("clamav", "ClamAV is not scanning", "x")
+            self.clock.now += 16 * 60
+            self.mm.check_problems()
+            self.mm.problem_clear("clamav", "ok")
+        self.assertEqual(len(self.sent), 4)
+
     def test_brief_problem_sends_nothing(self):
         self.mm.problem_set("imports:Sonarr", "Sonarr imports are failing", "x")
         self.clock.now += 60
