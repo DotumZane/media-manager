@@ -24,6 +24,8 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.24.6 (2026-12-14)
+- A stalled download no longer marks the Media Manager container as unhealthy in Unraid. Stalled torrents still show on the Dashboard and still send their once-a-day notification.
 ### 1.24.5 (2026-12-09)
 - A download that keeps flipping between stalled and moving now sends at most one "Download stalled" notification a day, instead of a new one every time it stalls again.
 ### 1.24.4 (2026-12-09)

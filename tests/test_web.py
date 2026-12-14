@@ -69,6 +69,11 @@ class WebTests(unittest.TestCase):
         status, _, body = self.request("/api/healthz")
         self.assertEqual((status, body), (503, {"ok": False}), "no details are exposed")
 
+    def test_stalled_downloads_dont_make_the_container_unhealthy(self):
+        self.mm.problem_set("download:abc", "Download stalled: Outback Opal Hunters", "Stalled")
+        self.mm.PROBLEMS["download:abc"]["since"] -= 3 * 86400
+        self.assertEqual(self.request("/api/healthz")[0], 200)
+
     def test_health_details_need_sign_in(self):
         self.mm.problem_set("imports:Sonarr", "Sonarr imports are failing", "no route to host")
         self.assertEqual(self.request("/api/health")[0], 401)

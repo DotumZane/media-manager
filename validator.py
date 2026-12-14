@@ -1070,6 +1070,21 @@ def health_problems():
     return items
 
 
+def container_healthy():
+    """What Docker's health check reports. A stalled torrent is waiting on other
+    people, not a fault in Media Manager, so it doesn't count."""
+    if read_vpn_status().get("tripped"):
+        return False
+    with CONFIG_LOCK:
+        after = CONFIG["notify_after_minutes"] * 60
+    now = time.time()
+    with PROBLEMS_LOCK:
+        return not any(
+            now - problem["since"] >= after
+            for key, problem in PROBLEMS.items() if not key.startswith("download:")
+        )
+
+
 def container_public_ip(container_id):
     encoded_id = quote(container_id, safe="")
     command = [
@@ -1823,10 +1838,7 @@ class SetupHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path == "/api/healthz":
             # Unauthenticated, for Docker's health check: no details.
-            healthy = not any(
-                item["minutes"] * 60 >= CONFIG["notify_after_minutes"] * 60 or item["title"] == "VPN Guard stopped apps"
-                for item in health_problems()
-            )
+            healthy = container_healthy()
             self.send_json(200 if healthy else 503, {"ok": healthy})
             return
         if path == "/api/session":
