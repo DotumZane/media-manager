@@ -262,6 +262,13 @@ Connect Prowlarr to be warned when indexers are failing, which is usually why no
 2. Open **Prowlarr**, enter the address (usually port `9696`) and the key.
 3. Click **Test Prowlarr**, then **Save changes**.
 
+When Prowlarr pauses an indexer after errors, Media Manager:
+
+- **Tests it again every 15 minutes** (the same as clicking **Test** in Prowlarr). A pass un-pauses it straight away instead of waiting for Prowlarr's own retry, which can take hours.
+- **Says why it's failing** in plain words, for example blocked by Cloudflare (usually your VPN server's address), limiting searches, not answering or down, and what to do about it.
+- **Searches again** in Radarr and Sonarr for what you're waiting on (recently added movies and recently aired episodes) once it's back, at most once an hour.
+- **Stays quiet about one indexer** while others still work, and only notifies if it's still failing after 6 hours. If **all** indexers fail, you're told straight away.
+
 ### Step 8: Notifications (optional)
 
 See [Unraid notifications](#unraid-notifications). Needs the Docker socket.
@@ -465,7 +472,7 @@ You're notified when:
 - **Radarr or Sonarr imports keep failing**, for example because the app is down or its IP changed, or they **won't import** something.
 - **ClamAV can't scan downloads.**
 - **A download is stalled or has an error** in your download client.
-- **Indexers are failing** in Prowlarr.
+- **Indexers are failing** in Prowlarr (all of them right away; one of several after 6 hours).
 - **A disk is running low on space** (the limit is on the Folders page).
 - **Something is ready to watch** in Plex, Jellyfin or Emby (turn off with **Tell me when something is ready to watch**).
 - **Each problem is fixed** ("Resolved: …").

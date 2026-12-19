@@ -3976,7 +3976,7 @@ def download_tracker_worker():
         except Exception as exc:
             log(f"ERROR Download tracker: {str(exc)[:200]}")
         try:
-            track_prowlarr(settings)
+            track_prowlarr(settings, retest=True)
         except Exception as exc:
             log(f"ERROR Prowlarr check: {str(exc)[:200]}")
         time.sleep(TRACKER_SECONDS)
@@ -4236,6 +4236,17 @@ def days_text(seconds):
 PROWLARR_CHECK_SECONDS = 5 * 60
 PROWLARR_LOCK = threading.Lock()
 PROWLARR_STATE = {"key": None, "checked_at": 0, "ok": False, "message": "", "total": 0, "failing": []}
+# Prowlarr waits longer and longer before trying a paused indexer again, so
+# Media Manager runs Prowlarr's own Test on it every 15 minutes: a pass un-pauses it.
+PROWLARR_RETEST_SECONDS = 15 * 60
+PROWLARR_RETESTS = {}        # indexer id -> {"at": time, "reason": text}
+PROWLARR_FAILING_SINCE = {}  # indexer id -> when Media Manager first saw it paused
+# One indexer down while others still work isn't worth a notification at once.
+PROWLARR_QUIET_SECONDS = 6 * 3600
+# After an indexer comes back, search again for what's wanted (at most hourly).
+PROWLARR_RESEARCH_SECONDS = 3600
+PROWLARR_RESEARCH = {"at": 0}
+RESEARCH_LIMIT = 50
 
 
 def prowlarr_enabled(settings):
@@ -4256,10 +4267,89 @@ def prowlarr_indexer_health(settings, now=None):
             continue
         until = iso_seconds(status.get("disabledTill"))
         if status.get("indexerId") in enabled and until > now:
-            failing.append({"name": enabled[status["indexerId"]], "until": until,
+            failing.append({"id": status["indexerId"], "name": enabled[status["indexerId"]], "until": until,
                             "since": iso_seconds(status.get("initialFailure"))})
     failing.sort(key=lambda item: item["name"].lower())
     return {"total": len(enabled), "failing": failing}
+
+
+def prowlarr_retest(settings, indexer_id):
+    """Run Prowlarr's Test on one indexer. "" if it passed, else Prowlarr's error."""
+    base, key = settings["prowlarr_url"], settings["prowlarr_api_key"]
+    definition = service_json(base, f"/api/v1/indexer/{int(indexer_id)}", key)
+    request = urllib.request.Request(
+        base + "/api/v1/indexer/test", method="POST", data=json.dumps(definition).encode("utf-8"),
+        headers={"X-Api-Key": key, "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            response.read()
+        return ""
+    except HTTPError as exc:
+        try:
+            body = json.loads(exc.read().decode("utf-8", "replace") or "null")
+        except (ValueError, OSError):
+            body = None
+        if isinstance(body, list):
+            messages = [str(item.get("errorMessage") or "") for item in body if isinstance(item, dict)]
+            text = " ".join(m for m in messages if m)
+            if text:
+                return text
+        if isinstance(body, dict) and body.get("message"):
+            return str(body["message"])
+        return f"HTTP {exc.code}"
+
+
+def indexer_reason(error):
+    """Prowlarr's test error in plain words: (what's wrong, what to do)."""
+    text = (error or "").lower()
+    if any(word in text for word in ("cloudflare", "flaresolverr", "403", "forbidden", "captcha")):
+        return ("blocked by Cloudflare",
+                "The site is up but is blocking Prowlarr's address, which usually means it blocks your VPN server. "
+                "Switching the VPN to another server, or adding FlareSolverr in Prowlarr, fixes it.")
+    if any(word in text for word in ("429", "too many", "rate limit", "ratelimit")):
+        return ("limiting searches", "The site is limiting how often Prowlarr can search. This clears on its own.")
+    if any(word in text for word in ("resolve", "no such host", "name or service", "dns")):
+        return ("address not found",
+                "Prowlarr can't look up the site's address. The site may have moved, or DNS through the VPN is failing.")
+    if any(word in text for word in ("timed out", "timeout", "timed-out")):
+        return ("not answering", "The site isn't answering in time. It may be down or slow from your VPN server.")
+    if any(word in text for word in ("ssl", "certificate", "tls")):
+        return ("secure connection failed", "The site's secure connection failed. This is usually on the site's end.")
+    if any(code in text for code in ("500", "502", "503", "504", "520", "521", "522", "523", "524")):
+        return ("site is down", "The site itself is having problems. Waiting usually fixes it.")
+    if text:
+        return ("test failed", f"Prowlarr says: {error.strip()[:200]}")
+    return ("", "")
+
+
+def research_wanted(settings, now):
+    """Ask Radarr and Sonarr to search again for what's wanted. Returns a sentence, or ""."""
+    with PROWLARR_LOCK:
+        if now - PROWLARR_RESEARCH["at"] < PROWLARR_RESEARCH_SECONDS:
+            return ""
+        PROWLARR_RESEARCH["at"] = now
+    parts = []
+    for app, noun in (("Radarr", "movie"), ("Sonarr", "episode")):
+        prefix = app.lower()
+        if not settings.get(f"{prefix}_url") or not settings.get(f"{prefix}_api_key"):
+            continue
+        items, error = arr_wanted(app, settings, now)
+        ids = [item["id"] for item in items
+               if isinstance(item.get("id"), int) and item.get("available", True)][:RESEARCH_LIMIT]
+        if error or not ids:
+            continue
+        try:
+            arr_search(settings, app, ids)
+        except Exception as exc:
+            log(f"PROWLARR: Couldn't ask {app} to search again ({service_error_text(exc)}).")
+            continue
+        parts.append(f"{len(ids)} {noun}{'s' if len(ids) != 1 else ''} in {app}")
+    if not parts:
+        return ""
+    sentence = f"Media Manager searched again for {' and '.join(parts)} that you're waiting on."
+    log(f"PROWLARR: {sentence}")
+    return sentence
 
 
 def test_prowlarr_connection(candidate):
@@ -4281,8 +4371,9 @@ def test_prowlarr_connection(candidate):
     return {"ok": True, "message": message}
 
 
-def track_prowlarr(settings, now=None, force=False):
-    """Check indexer health every few minutes; failing indexers become a problem."""
+def track_prowlarr(settings, now=None, force=False, retest=False):
+    """Check indexer health every few minutes; failing indexers become a problem.
+    With retest (the background worker), paused indexers are tested again."""
     now = time.time() if now is None else now
     if not prowlarr_enabled(settings):
         with PROWLARR_LOCK:
@@ -4300,23 +4391,61 @@ def track_prowlarr(settings, now=None, force=False):
             PROWLARR_STATE.update(key=key, checked_at=now, ok=False, total=0, failing=[],
                                   message=f"Prowlarr: {service_error_text(exc)}")
             return dict(PROWLARR_STATE)
+    failing = []
+    for item in health["failing"]:
+        with PROWLARR_LOCK:
+            last = PROWLARR_RETESTS.get(item["id"])
+        if retest and not (last and now - last["at"] < PROWLARR_RETEST_SECONDS):
+            try:
+                error = prowlarr_retest(settings, item["id"])
+            except Exception as exc:
+                error = service_error_text(exc)
+            if not error:
+                log(f"PROWLARR: {item['name']} passed a retest, so Prowlarr is using it again.")
+                with PROWLARR_LOCK:
+                    PROWLARR_RETESTS.pop(item["id"], None)
+                continue
+            short, advice = indexer_reason(error)
+            last = {"at": now, "reason": short, "advice": advice}
+            with PROWLARR_LOCK:
+                PROWLARR_RETESTS[item["id"]] = last
+            log(f"PROWLARR: {item['name']} still fails its test ({error[:200]}).")
+        if last:
+            item = dict(item, reason=last["reason"], advice=last["advice"])
+        failing.append(item)
+    health["failing"] = failing
+
+    failing_ids = {item["id"] for item in failing}
     with PROWLARR_LOCK:
+        recovered = [i for i in PROWLARR_FAILING_SINCE if i not in failing_ids]
+        for indexer_id in recovered:
+            del PROWLARR_FAILING_SINCE[indexer_id]
+            PROWLARR_RETESTS.pop(indexer_id, None)
+        for item in failing:
+            PROWLARR_FAILING_SINCE.setdefault(item["id"], min(now, item.get("since") or now))
+        oldest = min((PROWLARR_FAILING_SINCE[i] for i in failing_ids), default=now)
         PROWLARR_STATE.update(key=key, checked_at=now, ok=True, message="", **health)
         state = dict(PROWLARR_STATE)
-    failing = health["failing"]
-    if failing:
+    searched = research_wanted(settings, now) if recovered and len(failing) < health["total"] else ""
+
+    everything = bool(failing) and len(failing) >= health["total"]
+    if everything or (failing and now - oldest >= PROWLARR_QUIET_SECONDS):
         names = ", ".join(item["name"] for item in failing[:5])
         if len(failing) > 5:
             names += f" and {len(failing) - 5} more"
-        everything = len(failing) >= health["total"]
         title = ("All indexers are failing" if everything
                  else f"{'Indexer' if len(failing) == 1 else 'Indexers'} failing: {names}")
         detail = (f"Prowlarr has paused {names} after errors, so Radarr and Sonarr can't search "
-                  f"{'for anything' if everything else 'them'} until they recover. "
-                  "Open Indexers in Prowlarr and test them.")
+                  f"{'for anything' if everything else 'them'} until they recover.")
+        reasons = [f"{item['name']}: {item['advice']}" for item in failing[:5] if item.get("advice")]
+        if reasons:
+            detail += " " + " ".join(reasons)
+        detail += (" Media Manager tests them again every 15 minutes and will search again for what you're "
+                   "waiting on once they're back.")
         problem_set("prowlarr:indexers", title, detail)
     else:
-        problem_clear("prowlarr:indexers", "Prowlarr's indexers are working again.")
+        problem_clear("prowlarr:indexers", " ".join(
+            part for part in ("Prowlarr's indexers are working again.", searched) if part))
     return state
 
 

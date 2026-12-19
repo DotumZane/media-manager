@@ -1453,7 +1453,7 @@ async function loadDashboard() {
       indexers.hidden = false;
       indexers.className = "dash-indexers" + (failing.length ? " failing" : "");
       indexers.textContent = failing.length
-        ? `Prowlarr: ${failing.length} of ${total} indexers failing (${failing.map((f) => f.name).join(", ")}). Radarr and Sonarr can't search ${failing.length >= total ? "anything" : "those"} until they recover.`
+        ? `Prowlarr: ${failing.length} of ${total} indexers failing (${failing.map((f) => f.reason ? `${f.name}: ${f.reason}` : f.name).join(", ")}). Radarr and Sonarr can't search ${failing.length >= total ? "anything" : "those"} until they recover. Media Manager tests them again every 15 minutes.`
         : `Prowlarr: all ${total} indexer${total === 1 ? "" : "s"} working.`;
     } else {
       indexers.hidden = true;

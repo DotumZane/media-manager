@@ -19,6 +19,8 @@ class FakeService:
     def __init__(self, test, header="X-Api-Key", key="key", prefix=""):
         self.routes = {}
         self.calls = []
+        self.posts = []
+        self.post_routes = {}
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -35,6 +37,18 @@ class FakeService:
                 if body is None:
                     return self.reply(404, {"message": "Not found"})
                 self.reply(200, body() if callable(body) else body)
+
+            def do_POST(self):
+                url = urlsplit(self.path)
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"null")
+                outer.posts.append((url.path, payload))
+                if self.headers.get(header) != key:
+                    return self.reply(401, {"message": "Unauthorized"})
+                handler = outer.post_routes.get(url.path)
+                if handler is None:
+                    return self.reply(404, {"message": "Not found"})
+                self.reply(*handler(payload))
 
             def reply(self, status, body):
                 data = json.dumps(body).encode()
@@ -55,8 +69,19 @@ def fake_prowlarr(test, failing=()):
         {"id": 3, "name": "OldOne", "enable": False},
     ]
     prowlarr.routes["/api/v1/indexerstatus"] = [
-        {"indexerId": i, "disabledTill": iso(NOW + 3600), "initialFailure": iso(NOW - 600)} for i in failing
+        {"indexerId": i, "disabledTill": iso(NOW + 2 * 86400), "initialFailure": iso(NOW - 600)} for i in failing
     ]
+    for item in prowlarr.routes["/api/v1/indexer"]:
+        prowlarr.routes[f"/api/v1/indexer/{item['id']}"] = dict(item, fields=[{"name": "baseUrl"}])
+    prowlarr.test_error = None  # None: tests pass and un-pause the indexer
+
+    def test(payload):
+        if prowlarr.test_error is None:
+            prowlarr.routes["/api/v1/indexerstatus"] = [
+                s for s in prowlarr.routes["/api/v1/indexerstatus"] if s["indexerId"] != payload["id"]]
+            return 200, {}
+        return 400, [{"propertyName": "", "errorMessage": prowlarr.test_error, "severity": "error"}]
+    prowlarr.post_routes["/api/v1/indexer/test"] = test
     return prowlarr
 
 
@@ -87,13 +112,63 @@ class ProwlarrTests(unittest.TestCase):
     def test_failing_indexer_is_a_problem_until_it_recovers(self):
         prowlarr = fake_prowlarr(self, failing=[2])
         self.mm.track_prowlarr(self.settings(prowlarr), now=NOW)
+        self.assertNotIn("prowlarr:indexers", self.mm.PROBLEMS, "one indexer down while others work: quiet at first")
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 6 * 3600)
         problem = self.mm.PROBLEMS["prowlarr:indexers"]
         self.assertEqual(problem["title"], "Indexer failing: IndexerY")
         prowlarr.routes["/api/v1/indexerstatus"] = []
-        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 60)
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 6 * 3600 + 60)
         self.assertIn("prowlarr:indexers", self.mm.PROBLEMS, "waits 5 minutes between checks")
-        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 301)
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 6 * 3600 + 301)
         self.assertNotIn("prowlarr:indexers", self.mm.PROBLEMS)
+
+    def test_quiet_time_counts_from_prowlarrs_first_failure(self):
+        prowlarr = fake_prowlarr(self, failing=[2])
+        prowlarr.routes["/api/v1/indexerstatus"][0]["initialFailure"] = iso(NOW - 7 * 3600)
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW)
+        self.assertIn("prowlarr:indexers", self.mm.PROBLEMS)
+
+    def test_retest_un_pauses_a_recovered_indexer(self):
+        prowlarr = fake_prowlarr(self, failing=[2])
+        state = self.mm.track_prowlarr(self.settings(prowlarr), now=NOW, retest=True)
+        self.assertEqual(state["failing"], [])
+        self.assertEqual(prowlarr.posts[0][0], "/api/v1/indexer/test")
+        self.assertEqual(prowlarr.posts[0][1]["id"], 2, "sends the indexer's own settings back")
+        self.assertIn("fields", prowlarr.posts[0][1])
+
+    def test_retests_every_15_minutes_with_a_plain_reason(self):
+        prowlarr = fake_prowlarr(self, failing=[2])
+        prowlarr.test_error = "Unable to access apibay.org, blocked by CloudFlare Protection."
+        state = self.mm.track_prowlarr(self.settings(prowlarr), now=NOW, retest=True)
+        self.assertEqual(state["failing"][0]["reason"], "blocked by Cloudflare")
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 301, retest=True)
+        self.assertEqual(len(prowlarr.posts), 1, "not again within 15 minutes")
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 900, retest=True)
+        self.assertEqual(len(prowlarr.posts), 2)
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW + 6 * 3600, retest=True)
+        detail = self.mm.PROBLEMS["prowlarr:indexers"]["detail"]
+        self.assertIn("IndexerY: The site is up but is blocking Prowlarr's address", detail)
+        self.assertIn("FlareSolverr", detail)
+
+    def test_dashboard_check_never_retests(self):
+        prowlarr = fake_prowlarr(self, failing=[2])
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW)
+        self.assertEqual(prowlarr.posts, [])
+
+    def test_all_failing_warns_straight_away(self):
+        prowlarr = fake_prowlarr(self, failing=[1, 2])
+        prowlarr.test_error = "Request timed out"
+        self.mm.track_prowlarr(self.settings(prowlarr), now=NOW, retest=True)
+        problem = self.mm.PROBLEMS["prowlarr:indexers"]
+        self.assertEqual(problem["title"], "All indexers are failing")
+        self.assertIn("isn't answering in time", problem["detail"])
+
+    def test_reasons(self):
+        reason = self.mm.indexer_reason
+        self.assertEqual(reason("HTTP 429 Too Many Requests")[0], "limiting searches")
+        self.assertEqual(reason("No such host is known (apibay.org:443)")[0], "address not found")
+        self.assertEqual(reason("HTTP 522")[0], "site is down")
+        self.assertEqual(reason("Something odd")[1], "Prowlarr says: Something odd")
 
     def test_all_failing_says_so(self):
         prowlarr = fake_prowlarr(self, failing=[1, 2])
@@ -115,6 +190,70 @@ class ProwlarrTests(unittest.TestCase):
         for name in ("prowlarr_api_key", "pulsarr_api_key"):
             self.assertNotIn(name, public)
             self.assertTrue(public[name + "_set"])
+
+
+class SearchAgainTests(unittest.TestCase):
+    """Once a paused indexer is back, what was waiting is searched for again."""
+
+    def setUp(self):
+        self.mm = load_validator(self)
+        self.sent = []
+        self.mm.send_unraid_notification = lambda s, d, i="normal": self.sent.append((s, d, i))
+        self.prowlarr = fake_prowlarr(self, failing=[2])
+        self.radarr = FakeService(self)
+        self.radarr.routes["/api/v3/movie"] = [
+            {"id": 11, "title": "Wanted", "year": 2026, "monitored": True, "hasFile": False,
+             "isAvailable": True, "added": iso(NOW - 3600)},
+            {"id": 12, "title": "Not Out", "year": 2027, "monitored": True, "hasFile": False,
+             "isAvailable": False, "added": iso(NOW - 3600)},
+            {"id": 13, "title": "Have It", "year": 2026, "monitored": True, "hasFile": True, "added": iso(NOW)},
+        ]
+        self.radarr.post_routes["/api/v3/command"] = lambda body: (201, {"id": 1})
+        self.sonarr = FakeService(self)
+        self.sonarr.routes["/api/v3/calendar"] = [
+            {"id": 21, "seriesTitle": "Show", "seasonNumber": 1, "episodeNumber": 2, "monitored": True,
+             "hasFile": False, "airDateUtc": iso(NOW - 86400)},
+        ]
+        self.sonarr.post_routes["/api/v3/command"] = lambda body: (201, {"id": 1})
+        self.settings = dict(self.mm.CONFIG, prowlarr_url=self.prowlarr.url, prowlarr_api_key="key",
+                             radarr_url=self.radarr.url, radarr_api_key="key",
+                             sonarr_url=self.sonarr.url, sonarr_api_key="key", notify_enabled=True)
+
+    def test_searches_wanted_items_once_the_indexer_is_back(self):
+        self.prowlarr.test_error = "Request timed out"
+        self.mm.track_prowlarr(self.settings, now=NOW, retest=True)
+        self.assertEqual(self.radarr.posts, [], "nothing searched while it's still failing")
+        self.prowlarr.test_error = None
+        self.mm.track_prowlarr(self.settings, now=NOW + 900, retest=True)
+        self.assertEqual(self.radarr.posts, [("/api/v3/command", {"name": "MoviesSearch", "movieIds": [11]})])
+        self.assertEqual(self.sonarr.posts, [("/api/v3/command", {"name": "EpisodeSearch", "episodeIds": [21]})])
+
+    def test_resolved_note_says_what_was_searched(self):
+        self.prowlarr.test_error = "Request timed out"
+        self.mm.track_prowlarr(self.settings, now=NOW, retest=True)
+        self.mm.PROBLEMS["prowlarr:indexers"] = {"title": "Indexer failing: IndexerY", "detail": "x",
+                                                 "since": NOW, "notified": True}
+        self.prowlarr.test_error = None
+        sent = []
+        self.mm.notify = lambda subject, description, importance="normal": sent.append((subject, description))
+        self.mm.track_prowlarr(self.settings, now=NOW + 900, retest=True)
+        self.assertEqual(sent[0][0], "Resolved: Indexer failing: IndexerY")
+        self.assertIn("searched again for 1 movie in Radarr and 1 episode in Sonarr that you're waiting on", sent[0][1])
+
+    def test_searches_at_most_once_an_hour(self):
+        for offset in (0, 900):
+            self.prowlarr.routes["/api/v1/indexerstatus"] = [
+                {"indexerId": 2, "disabledTill": iso(NOW + 86400), "initialFailure": iso(NOW)}]
+            self.prowlarr.test_error = "Request timed out"
+            self.mm.track_prowlarr(self.settings, now=NOW + offset, force=True, retest=True)
+            self.prowlarr.test_error = None
+            self.mm.track_prowlarr(self.settings, now=NOW + offset + 900, force=True, retest=True)
+        self.assertEqual(len(self.radarr.posts), 1)
+
+    def test_no_search_when_nothing_was_failing(self):
+        self.prowlarr.routes["/api/v1/indexerstatus"] = []
+        self.mm.track_prowlarr(self.settings, now=NOW, retest=True)
+        self.assertEqual(self.radarr.posts, [])
 
 
 class PulsarrTests(unittest.TestCase):
@@ -265,7 +404,7 @@ class DashboardTests(unittest.TestCase):
         data = self.dashboard()
         self.assertEqual(data["indexers"]["total"], 2)
         self.assertEqual([f["name"] for f in data["indexers"]["failing"]], ["IndexerX"])
-        self.assertIn("Indexer failing: IndexerX", [p["title"] for p in data["problems"]])
+        self.assertEqual(data["problems"], [], "one indexer down is only a problem after 6 hours")
         self.assertTrue(data["requests_on"])
 
 
