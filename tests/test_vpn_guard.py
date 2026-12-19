@@ -412,6 +412,17 @@ class LeftoverHelperTests(unittest.TestCase):
         self.mm.remove_leftover_helpers()
         self.assertTrue(self.calls)
 
+    def test_background_worker_sweeps_without_a_new_helper(self):
+        self.mm.track_downloads = lambda settings: None
+        self.mm.track_prowlarr = lambda settings, retest=False: None
+
+        def stop(seconds):
+            raise StopIteration
+        self.mm.time.sleep = stop
+        with self.assertRaises(StopIteration):
+            self.mm.download_tracker_worker()
+        self.assertIn(("DELETE", "/containers/old?force=1"), self.calls)
+
     def test_timed_out_create_is_deleted_by_name(self):
         run_threads_inline(self.mm)
         self.mm.HELPER_CLEANUP["last"] = self.clock.now  # skip the sweep

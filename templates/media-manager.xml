@@ -24,6 +24,8 @@ Optional VPN Guard watches your download client's VPN. If the VPN drops, it stop
   <Category>MediaApp:Other Security:</Category>
   <Requires>A ClamAV container (clamd on port 3310) and Radarr and/or Sonarr. Downloads must finish in Downloads/Complete/Movies and Downloads/Complete/TV on the same share as the Quarantine folder. Turn off Completed Download Handling in Radarr and Sonarr so nothing is imported before it is checked. Full setup guide: https://github.com/DotumZane/media-manager#readme</Requires>
   <Changes>
+### 1.25.1 (2026-12-19)
+- Leftover helper containers (such as a stopped media-manager-notify-…) are now removed when Media Manager starts and every 10 minutes, instead of only before the next notification.
 ### 1.25.0 (2026-12-18)
 - When Prowlarr pauses an indexer, Media Manager now tests it again every 15 minutes, which un-pauses it as soon as it works. Once it's back, Radarr and Sonarr search again for what you're waiting on. Notifications say why an indexer is failing (for example blocked by Cloudflare on your VPN server) and what to do, and one failing indexer only notifies after 6 hours while others still work.
 ### 1.24.6 (2026-12-14)

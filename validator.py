@@ -3979,6 +3979,9 @@ def download_tracker_worker():
             track_prowlarr(settings, retest=True)
         except Exception as exc:
             log(f"ERROR Prowlarr check: {str(exc)[:200]}")
+        # Right after startup, then every 10 minutes: remove helper containers
+        # a failed delete left behind, so they don't sit in Unraid's Docker list.
+        sweep_helpers()
         time.sleep(TRACKER_SECONDS)
 
 
