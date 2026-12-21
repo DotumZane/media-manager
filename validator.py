@@ -109,6 +109,7 @@ def default_settings():
         "disc_eject": True,
         "disc_use_discdb": True,
         "disc_auto": "off",
+        "setup_mode": "auto",
     }
 
 
@@ -130,6 +131,8 @@ def normalize_settings(raw):
             raise ValueError(f"{field.replace('_', ' ').capitalize()} must be text.")
         settings[field] = value.strip()
 
+    if settings["setup_mode"] not in ("auto", "manual"):
+        raise ValueError("Setup mode must be automatic or manual.")
     if not isinstance(settings["vpn_enabled"], bool):
         raise ValueError("VPN Guard enabled must be true or false.")
     if not isinstance(settings["notify_enabled"], bool):
@@ -250,6 +253,8 @@ def load_settings():
         raise RuntimeError("Stored configuration could not be read. Check /state/config.json.")
     if not isinstance(raw, dict):
         raise RuntimeError("Stored configuration must be a JSON object.")
+    if raw and "setup_mode" not in raw:
+        raw["setup_mode"] = "manual"  # set up before automatic setup existed: keep it as it was
     return normalize_settings(raw)
 
 
@@ -1927,6 +1932,9 @@ class SetupHandler(BaseHTTPRequestHandler):
                 settings = dict(CONFIG)
             self.send_json(200, {"ok": True, **build_dashboard(settings)})
             return
+        if path == "/api/autosetup":
+            self.send_json(200, autosetup_scan())
+            return
         if path == "/api/vpn/status":
             self.send_json(200, {"ok": True, "status": read_vpn_status(), "ha_last_seen": ha_last_seen()})
             return
@@ -2146,6 +2154,21 @@ class SetupHandler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     raise ValueError(service_error_text(exc) if isinstance(exc, (HTTPError, URLError, OSError))
                                      else str(exc)[:300])
+                return
+
+            if path == "/api/autosetup":
+                if not isinstance(payload, dict):
+                    raise ValueError("Send the setup as a JSON object.")
+                extra = {name: payload.get(name) for name in
+                         ("qbittorrent_username", "qbittorrent_password", "pulsarr_api_key")
+                         if isinstance(payload.get(name), str) and payload.get(name).strip()}
+                extra = {name: value.strip() for name, value in extra.items()}
+                if payload.get("apply"):
+                    if not isinstance(payload["apply"], list):
+                        raise ValueError("Choose the changes to make.")
+                    self.send_json(200, autosetup_apply(extra, [str(i) for i in payload["apply"]]))
+                else:
+                    self.send_json(200, autosetup_scan(extra))
                 return
 
             if path == "/api/action":
@@ -4953,6 +4976,624 @@ def build_dashboard(settings, now=None):
     data["requests_on"] = bool(settings.get("radarr_url") or settings.get("sonarr_url")
                                or any(enabled(settings) for _, enabled, _ in REQUEST_SERVICES))
     return data
+
+
+# ---- automatic setup ----
+#
+# Finds the apps in Docker, reads their API keys from their own settings
+# files, works out where each app sees the shared folders, and sets the apps
+# up through their own APIs. A scan only looks; nothing changes until the
+# person clicks Apply. Indexers are left to the person.
+
+AUTO_APPS = (
+    # kind, label, words to look for in the image or container name, port inside the container
+    ("qbittorrent", "qBittorrent", ("qbittorrent",), 8080),
+    ("radarr", "Radarr", ("radarr",), 7878),
+    ("sonarr", "Sonarr", ("sonarr",), 8989),
+    ("prowlarr", "Prowlarr", ("prowlarr",), 9696),
+    ("clamav", "ClamAV", ("clamav",), 3310),
+    ("pulsarr", "Pulsarr", ("pulsarr",), 3003),
+    ("plex", "Plex", ("plex",), 32400),
+)
+AUTO_REQUIRED = ("qbittorrent", "radarr", "sonarr", "clamav")
+AUTO_CATEGORIES = {"radarr": ("movieCategory", "radarr"), "sonarr": ("tvCategory", "tv-sonarr")}
+AUTO_LIBRARY = {"radarr": "Movies", "sonarr": "TV"}
+AUTO_DOWNLOADS = {"radarr": "Movies", "sonarr": "TV"}
+AUTO_LOCK = threading.Lock()
+AUTO_HOST_IP = {"value": "", "at": 0.0}
+PLEX_PREFERENCES = "/config/Library/Application Support/Plex Media Server/Preferences.xml"
+
+
+def clean_path(value):
+    parts = [part for part in str(value or "").split("/") if part and part != "."]
+    return "/" + "/".join(parts)
+
+
+def path_inside(mounts, host_path):
+    """Where a container sees a host folder: its longest matching mapping, or ""."""
+    host_path = clean_path(host_path)
+    best = None
+    for source, destination in mounts:
+        if host_path == source or host_path.startswith(source.rstrip("/") + "/"):
+            if best is None or len(source) > len(best[0]):
+                best = (source, destination)
+    if best is None:
+        return ""
+    rest = host_path[len(best[0]):].strip("/")
+    return clean_path(best[1] + ("/" + rest if rest else ""))
+
+
+def path_on_host(mounts, inner_path):
+    """The host folder behind a path inside a container, or ""."""
+    return path_inside([(destination, source) for source, destination in mounts], inner_path)
+
+
+def container_mounts(info):
+    result = []
+    for mount in info.get("Mounts") or []:
+        source, destination = mount.get("Source"), mount.get("Destination")
+        if source and destination:
+            result.append((clean_path(source), clean_path(destination)))
+    return result
+
+
+def docker_exec(container_id, command, timeout=10):
+    """Run a command in a running container: (exit code, stdout text)."""
+    encoded_id = quote(container_id, safe="")
+    create = docker_request("POST", f"/containers/{encoded_id}/exec",
+                            {"AttachStdout": True, "AttachStderr": True, "Tty": False, "Cmd": command})
+    exec_id = quote(json.loads(create.decode("utf-8"))["Id"], safe="")
+    output = docker_request("POST", f"/exec/{exec_id}/start", {"Detach": False, "Tty": False}, timeout=timeout)
+    exit_code = json.loads(docker_request("GET", f"/exec/{exec_id}/json").decode("utf-8")).get("ExitCode")
+    return exit_code, docker_stdout(output, "utf-8")
+
+
+def read_container_file(container_id, path):
+    code, text = docker_exec(container_id, ["cat", path])
+    return text if code == 0 else ""
+
+
+def read_app_key(kind, container_id):
+    """The API key (or Plex token) from the app's own settings file, or ""."""
+    try:
+        if kind in ("radarr", "sonarr", "prowlarr"):
+            found = re.search(r"<ApiKey>\s*([^<\s]+)\s*</ApiKey>", read_container_file(container_id, "/config/config.xml"))
+        elif kind == "plex":
+            found = re.search(r'PlexOnlineToken="([^"]+)"', read_container_file(container_id, PLEX_PREFERENCES))
+        else:
+            return ""
+    except Exception:
+        return ""
+    return found.group(1) if found else ""
+
+
+def host_lan_ip():
+    """The Unraid server's own address, for apps on the host or bridge network."""
+    with AUTO_LOCK:
+        if AUTO_HOST_IP["value"] and time.time() - AUTO_HOST_IP["at"] < 3600:
+            return AUTO_HOST_IP["value"]
+    code = ("import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);"
+            "s.connect(('1.1.1.1',80));print(s.getsockname()[0])")
+    sweep_helpers()
+    helper_id = create_helper(HELPER_PREFIX + secrets.token_hex(4), {
+        "Image": own_image(), "Entrypoint": ["python3", "-c", code], "Cmd": [],
+        "Labels": {"net.mediamanager.helper": "ipcheck"}, "HostConfig": {"NetworkMode": "host"},
+    })
+    encoded = quote(helper_id, safe="")
+    try:
+        docker_request("POST", f"/containers/{encoded}/start", timeout=10, ok_statuses=(304,))
+        docker_request("POST", f"/containers/{encoded}/wait", timeout=30)
+        value = docker_stdout(docker_request("GET", f"/containers/{encoded}/logs?stdout=1", timeout=10))
+    finally:
+        try:
+            docker_request("DELETE", f"/containers/{encoded}?force=1", timeout=10)
+        except Exception:
+            pass
+    value = str(ipaddress.ip_address(value.strip()))
+    with AUTO_LOCK:
+        AUTO_HOST_IP.update(value=value, at=time.time())
+    return value
+
+
+def port_open(host, port, timeout=3):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def app_addresses(info, port, host_ip_lookup):
+    """Addresses to try for an app, best first: (host, port) pairs."""
+    networks = (info.get("NetworkSettings") or {}).get("Networks") or {}
+    mode = str((info.get("HostConfig") or {}).get("NetworkMode") or "")
+    candidates = []
+    for name, network in networks.items():
+        address = (network or {}).get("IPAddress")
+        if address and name not in ("bridge", "host"):
+            candidates.append((address, port))
+    if mode == "host" or "host" in networks:
+        host_ip = host_ip_lookup()
+        if host_ip:
+            candidates.append((host_ip, port))
+    published = ((info.get("NetworkSettings") or {}).get("Ports") or {}).get(f"{port}/tcp") or []
+    for binding in published:
+        if binding.get("HostPort"):
+            host_ip = host_ip_lookup()
+            if host_ip:
+                candidates.append((host_ip, int(binding["HostPort"])))
+            break
+    bridge = (networks.get("bridge") or {}).get("IPAddress")
+    if bridge:
+        candidates.append((bridge, port))
+    seen, result = set(), []
+    for item in candidates:
+        if item not in seen:
+            seen.add(item)
+            result.append(item)
+    return result
+
+
+def find_apps():
+    """{kind: app} for the apps found in Docker, plus Media Manager's own folder mappings."""
+    records = docker_container_records()
+    own = json.loads(docker_request("GET", f"/containers/{quote(socket.gethostname(), safe='')}/json").decode("utf-8"))
+    host_ip = {"value": None}
+
+    def lookup():
+        if host_ip["value"] is None:
+            try:
+                host_ip["value"] = host_lan_ip()
+            except Exception:
+                host_ip["value"] = ""
+        return host_ip["value"]
+
+    apps = {}
+    for kind, label, words, port in AUTO_APPS:
+        matches = [item for item in records
+                   if any(word in item["image"].lower().rsplit("/", 1)[-1] or word in item["name"].lower()
+                          for word in words)]
+        if not matches:
+            continue
+        matches.sort(key=lambda item: (not item["running"], item["name"].lower()))
+        record = matches[0]
+        info = json.loads(docker_request("GET", f"/containers/{quote(record['id'], safe='')}/json").decode("utf-8"))
+        env = dict(item.split("=", 1) for item in (info.get("Config") or {}).get("Env") or [] if "=" in item)
+        inner_port = int(env.get("WEBUI_PORT") or port) if kind == "qbittorrent" else port
+        address = None
+        if record["running"]:
+            for host, candidate_port in app_addresses(info, inner_port, lookup):
+                if port_open(host, candidate_port):
+                    address = (host, candidate_port)
+                    break
+        apps[kind] = {
+            "kind": kind, "label": label, "name": record["name"], "id": record["id"],
+            "running": record["running"], "address": address, "mounts": container_mounts(info),
+            "others": [item["name"] for item in matches[1:]],
+            "key": read_app_key(kind, record["id"]) if record["running"] else "",
+        }
+    return apps, container_mounts(own)
+
+
+def app_url(app):
+    host, port = app["address"]
+    return f"http://{host}:{port}"
+
+
+def api_call(base, key, method, path, body=None, timeout=20):
+    request = urllib.request.Request(
+        base + path, method=method, data=json.dumps(body).encode("utf-8") if body is not None else None,
+        headers={"X-Api-Key": key, "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        text = response.read().decode("utf-8", "replace")
+    return json.loads(text) if text.strip() else None
+
+
+def api_error_text(exc):
+    """What Radarr, Sonarr or Prowlarr said when they refused a change."""
+    if isinstance(exc, HTTPError):
+        try:
+            body = json.loads(exc.read().decode("utf-8", "replace") or "null")
+        except Exception:
+            body = None
+        if isinstance(body, list):
+            messages = [str(item.get("errorMessage") or "") for item in body if isinstance(item, dict)]
+            if any(messages):
+                return " ".join(m for m in messages if m)[:300]
+        if isinstance(body, dict) and body.get("message"):
+            return str(body["message"])[:300]
+        return f"HTTP {exc.code}"
+    return service_error_text(exc)
+
+
+def fill_fields(definition, values):
+    for field in definition.get("fields") or []:
+        if field.get("name") in values:
+            field["value"] = values[field["name"]]
+    return definition
+
+
+def field_value(definition, name, default=None):
+    for field in definition.get("fields") or []:
+        if field.get("name") == name:
+            return field.get("value", default)
+    return default
+
+
+def auto_item(item_id, group, title, state, detail, action=None, settings=None):
+    return {"id": item_id, "group": group, "title": title, "state": state, "detail": detail,
+            "_action": action, "_settings": settings}
+
+
+def plan_setup(settings, extra=None):
+    """Look at everything and list what's right, what Apply would change and
+    what the person has to do. `extra` holds what they typed (qBittorrent
+    sign-in, Pulsarr key)."""
+    extra = extra or {}
+    apps, own_mounts = find_apps()
+    items = []
+    candidate = dict(settings)
+    for name in ("qbittorrent_username", "qbittorrent_password", "pulsarr_api_key"):
+        if extra.get(name):
+            candidate[name] = extra[name]
+
+    # Apps found in Docker.
+    for kind, label, _, _ in AUTO_APPS:
+        app = apps.get(kind)
+        required = kind in AUTO_REQUIRED
+        if not app:
+            items.append(auto_item(f"find:{kind}", "Apps", label, "manual" if required else "skip",
+                                   f"Not found in Docker. Install {label} from the Apps tab in Unraid."
+                                   if required else "Not installed (optional)."))
+        elif not app["running"]:
+            items.append(auto_item(f"find:{kind}", "Apps", label, "manual",
+                                   f"Found {app['name']}, but it isn't running. Start it in Unraid's Docker tab."))
+        elif not app["address"]:
+            items.append(auto_item(f"find:{kind}", "Apps", label, "manual",
+                                   f"Found {app['name']}, but Media Manager can't reach it. Give it its own IP on the "
+                                   "same Docker network as Media Manager, or check its port."))
+        else:
+            note = f" (also found {', '.join(app['others'])}; using this one)" if app["others"] else ""
+            where = "{}:{}".format(*app["address"]) if kind == "clamav" else app_url(app)
+            items.append(auto_item(f"find:{kind}", "Apps", label, "ok", f"{app['name']} at {where}{note}."))
+    usable = {kind: app for kind, app in apps.items() if app["running"] and app["address"]}
+
+    # Media Manager's own folders.
+    # The share is the mapping that holds the downloads folder (normally /data).
+    holding = [(src, dst) for src, dst in own_mounts
+               if path_inside([(dst, src)], candidate["input_path"])]
+    share_host = max(holding, key=lambda pair: len(pair[1]))[0] if holding else ""
+    input_host = path_on_host(own_mounts, candidate["input_path"])
+    quarantine_host = path_on_host(own_mounts, candidate["quarantine_path"])
+    if not (share_host and input_host and quarantine_host):
+        items.append(auto_item("folders", "Folders", "Media Manager's folders", "manual",
+                               "Media Manager's /data isn't mapped to an Unraid share. Edit Media Manager in Unraid "
+                               "and map your media share (for example /mnt/user/data) to /data."))
+        return finish_plan(items, apps)
+    wanted_dirs = [Path(candidate["input_path"]) / "Movies", Path(candidate["input_path"]) / "TV",
+                   Path(candidate["quarantine_path"]) / "Pending" / "Movies",
+                   Path(candidate["quarantine_path"]) / "Pending" / "TV"]
+    missing = [path for path in wanted_dirs if not path.is_dir()]
+
+    def make_dirs(paths=tuple(missing)):
+        for path in paths:
+            path.mkdir(parents=True, exist_ok=True)
+        return f"Created {len(paths)} folder{'s' if len(paths) != 1 else ''}."
+    items.append(auto_item(
+        "folders", "Folders", "Download and quarantine folders",
+        "change" if missing else "ok",
+        (f"Create {', '.join(path_on_host(own_mounts, str(p)) for p in missing)}." if missing
+         else f"Downloads finish in {input_host}/Movies and /TV; checked files wait in {quarantine_host}/Pending."),
+        make_dirs if missing else None))
+
+    # Connections saved in Media Manager.
+    for kind in ("radarr", "sonarr", "prowlarr"):
+        app = usable.get(kind)
+        if not app:
+            continue
+        label = app["label"]
+        if not app["key"]:
+            items.append(auto_item(f"connect:{kind}", "Connections", label, "manual",
+                                   f"Couldn't read {label}'s API key from /config/config.xml. Use Manual setup for {label}."))
+            continue
+        want = {f"{kind}_url": app_url(app), f"{kind}_api_key": app["key"]}
+        same = all(candidate.get(k) == v for k, v in want.items())
+        items.append(auto_item(f"connect:{kind}", "Connections", label, "ok" if same else "change",
+                               f"Connected to {app_url(app)}." if same
+                               else f"Save {label}'s address ({app_url(app)}) and API key in Media Manager.",
+                               settings=None if same else want))
+        candidate.update(want)
+
+    clamav = usable.get("clamav")
+    if clamav:
+        host, port = clamav["address"]
+        scan_root = path_inside(clamav["mounts"], input_host)
+        if not scan_root:
+            items.append(auto_item("connect:clamav", "Connections", "ClamAV", "manual",
+                                   f"ClamAV can't see your downloads. Edit {clamav['name']} in Unraid and map "
+                                   f"{input_host} to /scan."))
+        else:
+            want = {"clamav_host": host, "clamav_port": str(port), "clamav_scan_root": scan_root}
+            same = all(str(candidate.get(k)) == v for k, v in want.items())
+            items.append(auto_item("connect:clamav", "Connections", "ClamAV", "ok" if same else "change",
+                                   f"Scanning through {host}:{port}, which sees downloads at {scan_root}." if same
+                                   else f"Use ClamAV at {host}:{port}, which sees downloads at {scan_root}.",
+                                   settings=None if same else want))
+            candidate.update(want)
+
+    qbit = usable.get("qbittorrent")
+    qbit_ok = False
+    if qbit:
+        candidate["qbittorrent_url"] = app_url(qbit)
+        result = test_qbittorrent_connection(candidate)
+        qbit_ok = result.get("ok", False)
+        want = {"qbittorrent_url": app_url(qbit), "qbittorrent_username": candidate["qbittorrent_username"],
+                "qbittorrent_password": candidate["qbittorrent_password"]}
+        if not qbit_ok:
+            items.append(auto_item("connect:qbittorrent", "Connections", "qBittorrent", "manual",
+                                   "Enter qBittorrent's Web UI username and password below, then scan again. "
+                                   f"({result.get('message', '')})", ))
+        else:
+            same = all(settings.get(k) == v for k, v in want.items())
+            items.append(auto_item("connect:qbittorrent", "Connections", "qBittorrent", "ok" if same else "change",
+                                   f"Signed in at {app_url(qbit)}." if same
+                                   else f"Save qBittorrent's address ({app_url(qbit)}) and sign-in in Media Manager.",
+                                   settings=None if same else want))
+
+    plex = usable.get("plex")
+    if plex:
+        if not plex["key"]:
+            items.append(auto_item("connect:plex", "Connections", "Plex", "manual",
+                                   "Couldn't read Plex's token. Sign in to Plex on the server once, or use Manual setup."))
+        else:
+            want = {"plex_url": app_url(plex), "plex_token": plex["key"]}
+            same = all(candidate.get(k) == v for k, v in want.items())
+            items.append(auto_item("connect:plex", "Connections", "Plex", "ok" if same else "change",
+                                   f"Connected to {app_url(plex)}." if same
+                                   else f"Save Plex's address ({app_url(plex)}) and token in Media Manager.",
+                                   settings=None if same else want))
+
+    pulsarr = usable.get("pulsarr")
+    if pulsarr:
+        if not candidate.get("pulsarr_api_key"):
+            items.append(auto_item("connect:pulsarr", "Connections", "Pulsarr", "manual",
+                                   "Paste Pulsarr's API key below (Pulsarr: Settings → API Keys), then scan again."))
+        else:
+            want = {"pulsarr_url": app_url(pulsarr), "pulsarr_api_key": candidate["pulsarr_api_key"]}
+            same = all(settings.get(k) == v for k, v in want.items())
+            items.append(auto_item("connect:pulsarr", "Connections", "Pulsarr", "ok" if same else "change",
+                                   f"Connected to {app_url(pulsarr)}." if same
+                                   else f"Save Pulsarr's address ({app_url(pulsarr)}) and API key in Media Manager.",
+                                   settings=None if same else want))
+
+    # Radarr and Sonarr.
+    categories = {}
+    for kind in ("radarr", "sonarr"):
+        app = usable.get(kind)
+        if not app or not app["key"]:
+            continue
+        label, base, key = app["label"], app_url(app), app["key"]
+        field, default_category = AUTO_CATEGORIES[kind]
+        try:
+            clients = api_call(base, key, "GET", "/api/v3/downloadclient") or []
+            download_config = api_call(base, key, "GET", "/api/v3/config/downloadclient") or {}
+            roots = api_call(base, key, "GET", "/api/v3/rootfolder") or []
+        except Exception as exc:
+            items.append(auto_item(f"{kind}:client", label, f"{label} settings", "error",
+                                   f"Couldn't read {label}'s settings ({api_error_text(exc)})."))
+            continue
+
+        # The import folder Media Manager hands to it.
+        pending_host = f"{quarantine_host}/Pending/{AUTO_DOWNLOADS[kind]}"
+        import_root = path_inside(app["mounts"], pending_host)
+        if not import_root:
+            items.append(auto_item(f"{kind}:import", label, "Import folder", "manual",
+                                   f"{label} can't see {pending_host}. Edit {app['name']} in Unraid and map {share_host} "
+                                   "to /data."))
+        else:
+            want = {f"{kind}_import_root": import_root}
+            same = candidate.get(f"{kind}_import_root") == import_root
+            items.append(auto_item(f"{kind}:import", label, "Import folder", "ok" if same else "change",
+                                   f"{label} imports checked files from {import_root}." if same
+                                   else f"Tell Media Manager that {label} sees checked files at {import_root}.",
+                                   settings=None if same else want))
+
+        # Download client.
+        existing = [c for c in clients if str(c.get("implementation", "")).lower() == "qbittorrent"]
+        if existing:
+            categories[kind] = field_value(existing[0], field) or default_category
+            items.append(auto_item(f"{kind}:client", label, "Download client", "ok",
+                                   f"Sends downloads to qBittorrent with the category \"{categories[kind]}\"."))
+        elif not qbit or not qbit_ok:
+            items.append(auto_item(f"{kind}:client", label, "Download client", "manual",
+                                   "Waiting for qBittorrent's sign-in (above)."))
+        else:
+            categories[kind] = default_category
+            host, port = qbit["address"]
+
+            def add_client(base=base, key=key, label=label, field=field, host=host, port=port, kind=kind):
+                schema = api_call(base, key, "GET", "/api/v3/downloadclient/schema") or []
+                definition = next((s for s in schema if str(s.get("implementation", "")).lower() == "qbittorrent"), None)
+                if not definition:
+                    raise RuntimeError(f"{label} doesn't offer qBittorrent as a download client.")
+                fill_fields(definition, {"host": host, "port": port, "useSsl": False,
+                                         "username": candidate["qbittorrent_username"],
+                                         "password": candidate["qbittorrent_password"],
+                                         field: AUTO_CATEGORIES[kind][1]})
+                definition.update(name="qBittorrent", enable=True, priority=1)
+                api_call(base, key, "POST", "/api/v3/downloadclient", definition, timeout=60)
+                return f"Added qBittorrent to {label}."
+            items.append(auto_item(f"{kind}:client", label, "Download client", "change",
+                                   f"Add qBittorrent ({host}:{port}) with the category \"{default_category}\".",
+                                   add_client))
+
+        # Media Manager does the importing.
+        if download_config.get("enableCompletedDownloadHandling", True):
+            def turn_off_cdh(base=base, key=key, label=label):
+                current = api_call(base, key, "GET", "/api/v3/config/downloadclient") or {}
+                current["enableCompletedDownloadHandling"] = False
+                api_call(base, key, "PUT", f"/api/v3/config/downloadclient/{current.get('id', 1)}", current)
+                return f"Turned off Completed Download Handling in {label}."
+            items.append(auto_item(f"{kind}:cdh", label, "Completed Download Handling", "change",
+                                   "Turn it off, so Media Manager checks downloads before they're imported.",
+                                   turn_off_cdh))
+        else:
+            items.append(auto_item(f"{kind}:cdh", label, "Completed Download Handling", "ok",
+                                   "Off, so Media Manager checks downloads first."))
+
+        # Library folder.
+        if roots:
+            items.append(auto_item(f"{kind}:root", label, "Library folder", "ok",
+                                   "Using " + ", ".join(str(r.get("path")) for r in roots[:3]) + "."))
+        else:
+            library_host = f"{share_host}/{AUTO_LIBRARY[kind]}"
+            library_inner = path_inside(app["mounts"], library_host)
+            if not library_inner:
+                items.append(auto_item(f"{kind}:root", label, "Library folder", "manual",
+                                       f"{label} can't see {library_host}. Map {share_host} to /data in {app['name']}."))
+            else:
+                mine = Path(path_inside(own_mounts, library_host))
+
+                def add_root(base=base, key=key, label=label, inner=library_inner, mine=mine):
+                    mine.mkdir(parents=True, exist_ok=True)
+                    api_call(base, key, "POST", "/api/v3/rootfolder", {"path": inner})
+                    return f"Set {label}'s library folder to {inner}."
+                items.append(auto_item(f"{kind}:root", label, "Library folder", "change",
+                                       f"Use {library_host} (seen by {label} as {library_inner}).", add_root))
+
+    # qBittorrent categories and their folders.
+    if qbit and qbit_ok:
+        try:
+            known = json.loads(qbit_get(candidate, "/api/v2/torrents/categories", use_cache=False) or b"{}")
+            prefs = json.loads(qbit_get(candidate, "/api/v2/app/preferences") or b"{}")
+        except Exception as exc:
+            known, prefs = None, None
+            items.append(auto_item("qbit:categories", "qBittorrent", "Categories", "error",
+                                   f"Couldn't read qBittorrent's categories ({service_error_text(exc)})."))
+        if known is not None:
+            for kind in ("radarr", "sonarr"):
+                if kind not in usable:
+                    continue
+                name = categories.get(kind, AUTO_CATEGORIES[kind][1])
+                folder_host = f"{input_host}/{AUTO_DOWNLOADS[kind]}"
+                save_path = path_inside(qbit["mounts"], folder_host)
+                if not save_path:
+                    items.append(auto_item(f"qbit:{kind}", "qBittorrent", f"Category \"{name}\"", "manual",
+                                           f"qBittorrent can't see {folder_host}. Edit {qbit['name']} in Unraid and map "
+                                           f"{share_host} (or {input_host}) into it."))
+                    continue
+                current = (known.get(name) or {}).get("savePath", None)
+                if current is not None and clean_path(current) == save_path:
+                    items.append(auto_item(f"qbit:{kind}", "qBittorrent", f"Category \"{name}\"", "ok",
+                                           f"Saves to {save_path}."))
+                    continue
+                endpoint = "editCategory" if current is not None else "createCategory"
+
+                def save_category(name=name, save_path=save_path, endpoint=endpoint):
+                    qbit_get(candidate, f"/api/v2/torrents/{endpoint}", data={"category": name, "savePath": save_path})
+                    return f"Category \"{name}\" now saves to {save_path}."
+                items.append(auto_item(f"qbit:{kind}", "qBittorrent", f"Category \"{name}\"", "change",
+                                       (f"Change its folder from {current} to {save_path}." if current is not None
+                                        else f"Create it, saving to {save_path}."), save_category))
+            if not prefs.get("auto_tmm_enabled"):
+                def automatic_mode():
+                    qbit_get(candidate, "/api/v2/app/setPreferences",
+                             data={"json": json.dumps({"auto_tmm_enabled": True})})
+                    return "qBittorrent now saves each download in its category's folder."
+                items.append(auto_item("qbit:auto", "qBittorrent", "Use category folders", "change",
+                                       "Switch new downloads to Automatic Torrent Management, so each one is saved "
+                                       "in its category's folder.", automatic_mode))
+            else:
+                items.append(auto_item("qbit:auto", "qBittorrent", "Use category folders", "ok",
+                                       "New downloads are saved in their category's folder."))
+
+    # Prowlarr hands its indexers to Radarr and Sonarr. (Adding indexers is up to you.)
+    prowlarr = usable.get("prowlarr")
+    if prowlarr and prowlarr["key"]:
+        base, key = app_url(prowlarr), prowlarr["key"]
+        try:
+            linked = api_call(base, key, "GET", "/api/v1/applications") or []
+        except Exception as exc:
+            linked = None
+            items.append(auto_item("prowlarr:apps", "Prowlarr", "Apps", "error",
+                                   f"Couldn't read Prowlarr's apps ({api_error_text(exc)})."))
+        for kind in ("radarr", "sonarr"):
+            app = usable.get(kind)
+            if linked is None or not app or not app["key"]:
+                continue
+            label = app["label"]
+            if any(str(a.get("implementation", "")).lower() == kind for a in linked):
+                items.append(auto_item(f"prowlarr:{kind}", "Prowlarr", f"Send indexers to {label}", "ok",
+                                       f"Prowlarr already sends its indexers to {label}."))
+                continue
+
+            def link_app(kind=kind, label=label, app=app):
+                schema = api_call(base, key, "GET", "/api/v1/applications/schema") or []
+                definition = next((s for s in schema if str(s.get("implementation", "")).lower() == kind), None)
+                if not definition:
+                    raise RuntimeError(f"Prowlarr doesn't offer {label} as an app.")
+                fill_fields(definition, {"prowlarrUrl": base, "baseUrl": app_url(app), "apiKey": app["key"]})
+                definition.update(name=label, syncLevel="fullSync")
+                api_call(base, key, "POST", "/api/v1/applications", definition, timeout=60)
+                return f"Prowlarr now sends its indexers to {label}."
+            items.append(auto_item(f"prowlarr:{kind}", "Prowlarr", f"Send indexers to {label}", "change",
+                                   f"Connect Prowlarr to {label}, so the indexers you add in Prowlarr show up there.",
+                                   link_app))
+
+    return finish_plan(items, apps)
+
+
+def finish_plan(items, apps):
+    return {"items": items, "apps": sorted(apps)}
+
+
+def public_plan(plan):
+    items = [{k: v for k, v in item.items() if not k.startswith("_")} for item in plan["items"]]
+    counts = {state: sum(item["state"] == state for item in items) for state in ("ok", "change", "manual", "error")}
+    return {"ok": True, "items": items, "counts": counts}
+
+
+def autosetup_scan(extra=None):
+    with CONFIG_LOCK:
+        settings = dict(CONFIG)
+    try:
+        return public_plan(plan_setup(settings, extra))
+    except Exception as exc:
+        return {"ok": False, "message": "Automatic setup needs the Docker socket. "
+                f"({docker_connection_message(exc) if isinstance(exc, OSError) else service_error_text(exc)})"}
+
+
+def autosetup_apply(extra, chosen):
+    """Apply the chosen changes: settings first, then each app in order."""
+    with CONFIG_LOCK:
+        settings = dict(CONFIG)
+    plan = plan_setup(settings, extra)
+    chosen = set(chosen or [])
+    todo = [item for item in plan["items"] if item["state"] == "change" and item["id"] in chosen]
+    results = []
+    updates = {}
+    for item in todo:
+        if item["_settings"]:
+            updates.update(item["_settings"])
+    if updates:
+        persist_settings(updates)
+        log(f"AUTO SETUP: Saved {', '.join(sorted(k for k in updates if k not in SECRET_FIELDS)) or 'keys'}.")
+    for item in todo:
+        if item["_settings"]:
+            results.append({"id": item["id"], "ok": True, "message": f"{item['title']}: saved."})
+        if item["_action"]:
+            try:
+                message = item["_action"]()
+                log(f"AUTO SETUP: {message}")
+                results.append({"id": item["id"], "ok": True, "message": message})
+            except Exception as exc:
+                message = f"{item['title']}: {api_error_text(exc)}"
+                log(f"ERROR AUTO SETUP: {message}")
+                results.append({"id": item["id"], "ok": False, "message": message})
+    after = autosetup_scan(extra)
+    after["results"] = results
+    return after
 
 
 # ---- controls: pause, resume, remove, search, retry, Plex scan ----

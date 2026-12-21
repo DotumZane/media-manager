@@ -38,11 +38,15 @@
           </div>
           <div class="nav-group" data-nav-group>
             <div class="nav-caption">SETUP</div>
-            <button class="nav-item" type="button" data-page-target="folders" aria-current="false">
+            <button class="nav-item" type="button" data-page-target="auto-setup" aria-current="false">
+              <span class="nav-icon" aria-hidden="true">✦</span><span class="nav-label">Set up apps</span>
+              <span class="nav-status" id="auto-setup-nav-status" aria-label="Setup not checked yet"></span>
+            </button>
+            <button class="nav-item" type="button" data-page-target="folders" data-manual-only aria-current="false">
               <span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">Folders</span>
               <span class="nav-status" id="folders-nav-status" aria-label="Folders not checked yet"></span>
             </button>
-            <button class="nav-item" type="button" data-page-target="scanner" aria-current="false">
+            <button class="nav-item" type="button" data-page-target="scanner" data-manual-only aria-current="false">
               <span class="nav-icon" aria-hidden="true">⌁</span><span class="nav-label">Scanner</span>
               <span class="nav-status" id="scanner-nav-status" aria-label="ClamAV not checked yet"></span>
             </button>
@@ -60,7 +64,7 @@
               <span class="nav-icon" aria-hidden="true">◎</span><span class="nav-label">Disc ripping</span>
             </button>
           </div>
-          <div class="nav-group" data-nav-group>
+          <div class="nav-group" data-nav-group data-manual-only>
             <div class="nav-caption">LIBRARY</div>
             <button class="nav-item" type="button" data-page-target="radarr" aria-current="false">
               <span class="nav-icon integration-icon radarr-icon">R</span><span class="nav-label">Radarr</span>
@@ -75,7 +79,7 @@
               <span class="nav-status" id="prowlarr-nav-status" aria-label="Prowlarr not checked yet"></span>
             </button>
           </div>
-          <div class="nav-group" data-nav-group>
+          <div class="nav-group" data-nav-group data-manual-only>
             <div class="nav-caption">DOWNLOAD CLIENTS</div>
             <button class="nav-item" type="button" data-page-target="qbittorrent" data-uses-setting="qbittorrent_url" aria-current="false">
               <span class="nav-icon integration-icon qbit-icon">Q</span><span class="nav-label">qBittorrent</span>
@@ -98,7 +102,7 @@
               <span class="nav-status" id="nzbget-nav-status" aria-label="NZBGet not checked yet"></span>
             </button>
           </div>
-          <div class="nav-group" data-nav-group>
+          <div class="nav-group" data-nav-group data-manual-only>
             <div class="nav-caption">MEDIA SERVERS</div>
             <button class="nav-item" type="button" data-page-target="plex" data-uses-setting="plex_url" aria-current="false">
               <span class="nav-icon integration-icon plex-icon">P</span><span class="nav-label">Plex</span>
@@ -109,7 +113,7 @@
               <span class="nav-status" id="jellyfin-nav-status" aria-label="Jellyfin / Emby not checked yet"></span>
             </button>
           </div>
-          <div class="nav-group" data-nav-group>
+          <div class="nav-group" data-nav-group data-manual-only>
             <div class="nav-caption">REQUESTS</div>
             <button class="nav-item" type="button" data-page-target="pulsarr" data-uses-setting="pulsarr_url" aria-current="false">
               <span class="nav-icon integration-icon pulsarr-icon">W</span><span class="nav-label">Pulsarr</span>
@@ -155,6 +159,68 @@
           </div>
 
           <form id="settings-form" class="settings-form" autocomplete="off" novalidate>
+            <section class="settings-page" data-settings-page="auto-setup" hidden>
+              <div class="settings-card">
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">✦</div>
+                  <div><h2>How do you want to set up?</h2><p>You can switch at any time. Your settings stay as they are.</p></div>
+                </div>
+                <div class="setup-modes" role="radiogroup" aria-label="Setup mode">
+                  <label class="setup-mode">
+                    <input type="radio" name="setup_mode_choice" value="auto" />
+                    <span><strong>Automatic</strong><small>Media Manager finds your apps in Docker, reads their keys and sets up folders, categories and connections for you. You choose your indexers in Prowlarr.</small></span>
+                  </label>
+                  <label class="setup-mode">
+                    <input type="radio" name="setup_mode_choice" value="manual" />
+                    <span><strong>Manual</strong><small>You fill in each app's address, key and folders on its own page in the sidebar.</small></span>
+                  </label>
+                </div>
+                <span class="test-result" id="setup-mode-result" aria-live="polite"></span>
+              </div>
+
+              <div class="settings-card" id="auto-setup-card" hidden>
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">⌕</div>
+                  <div><h2>Your apps</h2><p>Scanning only looks. Nothing changes until you click Apply.</p></div>
+                  <span class="saved-pill" id="auto-setup-pill">Not scanned</span>
+                </div>
+                <div class="field-grid two" id="auto-setup-qbit" hidden>
+                  <label class="field">
+                    <span>qBittorrent username</span>
+                    <input name="auto_qbit_username" type="text" autocomplete="off" placeholder="admin" />
+                    <small>The Web UI sign-in, needed once. It's saved in Media Manager.</small>
+                  </label>
+                  <label class="field">
+                    <span>qBittorrent password</span>
+                    <input name="auto_qbit_password" type="password" autocomplete="new-password" />
+                    <small>In qBittorrent: Settings → Web UI → Authentication.</small>
+                  </label>
+                </div>
+                <div class="field-grid two" id="auto-setup-pulsarr" hidden>
+                  <label class="field">
+                    <span>Pulsarr API key</span>
+                    <input name="auto_pulsarr_key" type="password" autocomplete="new-password" placeholder="Paste the Pulsarr API key" />
+                    <small>In Pulsarr: Settings → API Keys. Pulsarr keeps it where Media Manager can't read it.</small>
+                  </label>
+                </div>
+                <div class="auto-setup-list" id="auto-setup-list"></div>
+                <div class="card-actions">
+                  <div class="action-group">
+                    <button class="button button-secondary" type="button" id="auto-setup-scan">Scan</button>
+                    <button class="button button-primary" type="button" id="auto-setup-apply" disabled>Apply</button>
+                    <span class="test-result" id="auto-setup-result" aria-live="polite"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-card" id="manual-setup-card" hidden>
+                <div class="card-heading">
+                  <div class="card-icon" aria-hidden="true">✎</div>
+                  <div><h2>Manual setup</h2><p>Set up each app on its own page: Folders and Scanner above, then Radarr, Sonarr, your download client and the rest in the sidebar. The setup guide walks through every step.</p></div>
+                </div>
+              </div>
+            </section>
+
             <section class="settings-page" data-settings-page="folders" hidden>
               <div class="settings-card">
                 <div class="card-heading">

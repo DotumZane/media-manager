@@ -564,3 +564,30 @@ button { cursor: pointer; }
 .disc-auto-field { display: block; margin: 0 0 22px; }
 .dash-disc { display: block; width: 100%; border-color: #d9e2ef; background: #f5f8fc; color: #3f5f86; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
 .dash-disc:hover { border-color: #b9c9df; }
+
+/* Set up apps */
+[data-settings-page="auto-setup"] .settings-card { min-height: 0; }
+[data-settings-page="auto-setup"] .settings-card + .settings-card { margin-top: 18px; }
+.setup-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 18px; }
+.setup-mode { display: flex; gap: 11px; align-items: flex-start; padding: 14px; border: 1px solid #e4e9e4; border-radius: 8px; background: #f9fbf9; cursor: pointer; }
+.setup-mode:has(input:checked) { border-color: #347b63; background: #eaf3ec; }
+.setup-mode input { margin-top: 3px; accent-color: var(--green); }
+.setup-mode strong { display: block; font-size: 13px; }
+.setup-mode small { display: block; margin-top: 4px; color: #66736b; font-size: 11px; line-height: 1.5; }
+#setup-mode-result { display: block; margin-top: 10px; }
+.auto-setup-list { margin-top: 14px; }
+.auto-setup-group { margin: 16px 0 6px; color: var(--muted); font-family: "DM Mono", monospace; font-size: 10px; font-weight: 500; letter-spacing: .06em; text-transform: uppercase; }
+.auto-setup-item { display: flex; gap: 11px; align-items: flex-start; padding: 9px 0; border-top: 1px solid #edf1ed; }
+.auto-setup-item strong { display: block; font-size: 12px; }
+.auto-setup-item small { display: block; margin-top: 2px; color: #66736b; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.auto-setup-mark { flex: 0 0 20px; height: 20px; display: grid; place-items: center; border-radius: 99px; font-size: 11px; font-weight: 700; }
+.auto-setup-item.ok .auto-setup-mark { background: var(--green-soft); color: var(--green); }
+.auto-setup-item.manual .auto-setup-mark { background: #fbf1e4; color: #b36f2c; }
+.auto-setup-item.error .auto-setup-mark { background: #fbe9e7; color: #b8544a; }
+.auto-setup-item.skip { opacity: .6; }
+.auto-setup-item.skip .auto-setup-mark { color: var(--muted); }
+.auto-setup-item.change .auto-setup-mark input { margin: 0; accent-color: var(--green); }
+.auto-setup-item:not(.change) { cursor: default; }
+.auto-setup-empty { color: #66736b; font-size: 12px; }
+#auto-setup-card .action-group { flex-wrap: wrap; }
+@media (max-width: 760px) { .setup-modes { grid-template-columns: 1fr; } }

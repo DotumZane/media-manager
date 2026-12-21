@@ -16,6 +16,7 @@ It runs as a single Docker container on Unraid and is set up from its own web pa
 - [How it works](#how-it-works)
 - [Before you install](#before-you-install)
 - [Install](#install)
+- [Automatic setup](#automatic-setup)
 - [Setup, step by step](#setup-step-by-step)
 - [Using it](#using-it)
 - [VPN Guard](#vpn-guard)
@@ -139,7 +140,7 @@ If your apps are on a custom Docker network where each has its own IP, give Rada
    | **Appdata** | `/mnt/user/appdata/media-manager`. Settings and history live here, so keep it across updates. |
    | **Media Data Root** | The share from [Folder layout](#1-folder-layout), for example `/mnt/user/data`. It appears as `/data` inside Media Manager. |
    | **Web UI Password** | A strong password. The username is always `admin`. |
-   | **Docker socket** *(Advanced View)* | `/var/run/docker.sock` if you want [VPN Guard](#vpn-guard) or [Unraid notifications](#unraid-notifications). Otherwise leave it blank. |
+   | **Docker socket** *(Advanced View)* | `/var/run/docker.sock` if you want [Automatic setup](#automatic-setup), [VPN Guard](#vpn-guard) or [Unraid notifications](#unraid-notifications). Otherwise leave it blank. |
    | **PUID / PGID** *(Advanced View)* | `99` / `100`. Change only if your other apps run as a different user. |
 
 3. Click **Apply**.
@@ -150,6 +151,27 @@ If your apps are on a custom Docker network where each has its own IP, give Rada
 **Network:** the template uses Unraid's default `bridge` network, which works for most people. If your other apps use a custom network that gives each container its own IP, you can put Media Manager on it too and open it at `http://<its-ip>:8080`.
 
 > **Heads-up:** Media Manager starts checking as soon as it runs, including *everything* already in `Downloads/Complete/Movies` and `/TV`. Anything it approves is imported once Radarr and Sonarr are set up. If those folders hold downloads you've already imported, clear them out first (or expect Radarr and Sonarr to skip them as duplicates).
+
+## Automatic setup
+
+New installs start in **Automatic** mode: Media Manager sets up your apps for you. Open **Set up apps** in the sidebar and click **Scan**. It needs the **Docker socket** (template, Advanced View).
+
+Media Manager:
+
+- **Finds your apps in Docker:** qBittorrent, Radarr, Sonarr, Prowlarr, ClamAV, Pulsarr and Plex, and the address it can reach each one at.
+- **Reads their keys** from each app's own settings file (Radarr, Sonarr and Prowlarr API keys, the Plex token). You only type the **qBittorrent** username and password, and **Pulsarr's** API key if you use Pulsarr.
+- **Works out the folders** each app sees from its Unraid path mappings, and creates `Downloads/Complete/Movies`, `/TV` and `Quarantine/Pending` if they're missing.
+- **Sets up the apps:**
+  - **qBittorrent:** a category for Radarr and one for Sonarr, saving to `Downloads/Complete/Movies` and `/TV`, and Automatic Torrent Management so downloads land in their category's folder.
+  - **Radarr and Sonarr:** qBittorrent as the download client, Completed Download Handling off, and a library folder (`Movies` or `TV` on the share) if they don't have one.
+  - **Prowlarr:** connected to Radarr and Sonarr, so indexers you add in Prowlarr show up in both.
+  - **Media Manager:** every address, key, import folder and ClamAV scan path.
+
+**Scanning only looks.** The list shows what's already right (✓), what Apply would change (ticked), and anything you need to do yourself (!), such as an app that isn't installed or can't see the share. Untick anything you don't want, then click **Apply**. Settings that are already right are never touched, and an existing download client or library folder is left as it is.
+
+**What it doesn't do:** add indexers (pick those in Prowlarr), choose quality profiles, install apps, or change an app's Unraid path mappings. If an app can't see the share, it tells you exactly which mapping to add in that app's Unraid settings.
+
+**Manual** mode is the classic setup: each app has its own page in the sidebar, as below. Existing installs stay in Manual. Switch at any time on **Set up apps**; switching doesn't change any settings.
 
 ## Setup, step by step
 

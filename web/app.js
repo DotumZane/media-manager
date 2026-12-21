@@ -56,6 +56,11 @@ const SECRETS = [
 ];
 
 const pages = {
+  "auto-setup": {
+    kicker: "SETUP / SET UP APPS",
+    title: "Set up apps",
+    description: "Let Media Manager set up your apps for you, or set each one up by hand.",
+  },
   discs: {
     kicker: "OVERVIEW / DISCS",
     title: "Discs",
@@ -228,13 +233,19 @@ function arrangeSidebar(settings) {
     // Keep the page you're on visible, even while setting it up.
     item.hidden = notSetUp && !showUnusedServices && item.dataset.pageTarget !== activePage;
   }
+  // Automatic setup looks after the app pages, so they fold away (the page you're on stays).
+  const automatic = sidebarSettings.setup_mode === "auto";
+  for (const item of document.querySelectorAll(".nav-item[data-manual-only], [data-manual-only] .nav-item")) {
+    if (automatic && item.dataset.pageTarget !== activePage) item.hidden = true;
+    else if (!item.dataset.usesSetting) item.hidden = false;
+  }
   for (const group of document.querySelectorAll("[data-nav-group]")) {
     group.hidden = !Array.from(group.querySelectorAll(".nav-item")).some((item) => !item.hidden);
   }
   const current = document.querySelector(`[data-page-target="${activePage}"][data-feature]`);
   if (current && sidebarSettings[current.dataset.feature] === false) showPage("dashboard");
   const more = document.querySelector("#nav-more");
-  more.hidden = unused === 0;
+  more.hidden = unused === 0 || automatic;
   more.setAttribute("aria-expanded", String(showUnusedServices));
   more.textContent = showUnusedServices
     ? "Hide services you don't use"
@@ -267,6 +278,7 @@ function showPage(name) {
   document.querySelector("#page-title").textContent = page.title;
   document.querySelector("#page-description").textContent = page.description;
   if (name === "activity") loadActivity();
+  if (name === "auto-setup") showSetupMode();
   window.clearInterval(downloadsTimer);
   window.clearInterval(dashboardTimer);
   if (name === "dashboard") {
@@ -1870,3 +1882,156 @@ for (const [id, url] of [["#disc-reread", "/api/discs/reread"], ["#disc-eject", 
     }
   });
 }
+
+// ---- Set up apps: automatic or manual ----
+let autoSetupPlan = null;
+let autoSetupBusy = false;
+
+function showSetupMode() {
+  const mode = sidebarSettings.setup_mode || "manual";
+  for (const input of form.querySelectorAll('[name="setup_mode_choice"]')) input.checked = input.value === mode;
+  document.querySelector("#auto-setup-card").hidden = mode !== "auto";
+  document.querySelector("#manual-setup-card").hidden = mode !== "manual";
+  if (mode === "auto" && !autoSetupPlan && !autoSetupBusy) scanSetup();
+}
+
+for (const input of form.querySelectorAll('[name="setup_mode_choice"]')) {
+  input.addEventListener("change", async () => {
+    const result = document.querySelector("#setup-mode-result");
+    setResult(result, "Saving…");
+    try {
+      const response = await requestJSON("/api/config", { setup_mode: input.value });
+      sidebarSettings = Object.assign({}, sidebarSettings, { setup_mode: response.settings.setup_mode });
+      setResult(result, input.value === "auto" ? "Automatic setup is on." : "Manual setup is on. The app pages are back in the sidebar.", "success");
+      arrangeSidebar();
+      showSetupMode();
+    } catch (error) {
+      setResult(result, error.message, "error");
+      showSetupMode();
+    }
+  });
+}
+
+function autoSetupExtras() {
+  const value = (name) => form.elements[name].value.trim();
+  return {
+    qbittorrent_username: value("auto_qbit_username"),
+    qbittorrent_password: value("auto_qbit_password"),
+    pulsarr_api_key: value("auto_pulsarr_key"),
+  };
+}
+
+const SETUP_STATES = {
+  ok: ["✓", "Done"], change: ["→", "Will change"], manual: ["!", "Needs you"], error: ["✕", "Problem"], skip: ["–", "Skipped"],
+};
+
+function renderSetupPlan(plan, results = []) {
+  autoSetupPlan = plan;
+  const list = document.querySelector("#auto-setup-list");
+  list.replaceChildren();
+  const pill = document.querySelector("#auto-setup-pill");
+  const status = document.querySelector("#auto-setup-nav-status");
+  if (!plan.ok) {
+    pill.textContent = "Can't scan";
+    pill.classList.remove("saved");
+    status.className = "nav-status problem";
+    const note = document.createElement("p");
+    note.className = "auto-setup-empty";
+    note.textContent = plan.message;
+    list.append(note);
+    document.querySelector("#auto-setup-apply").disabled = true;
+    return;
+  }
+  const failed = new Map(results.filter((r) => !r.ok).map((r) => [r.id, r.message]));
+  let group = "";
+  for (const item of plan.items) {
+    if (item.group !== group) {
+      group = item.group;
+      const heading = document.createElement("h3");
+      heading.className = "auto-setup-group";
+      heading.textContent = group;
+      list.append(heading);
+    }
+    const row = document.createElement("label");
+    row.className = `auto-setup-item ${item.state}`;
+    const mark = document.createElement("span");
+    mark.className = "auto-setup-mark";
+    if (item.state === "change") {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = true;
+      box.dataset.setupItem = item.id;
+      box.addEventListener("change", updateApplyButton);
+      mark.append(box);
+    } else {
+      mark.textContent = SETUP_STATES[item.state][0];
+      mark.setAttribute("aria-label", SETUP_STATES[item.state][1]);
+    }
+    const text = document.createElement("span");
+    const title = document.createElement("strong");
+    title.textContent = item.title;
+    const detail = document.createElement("small");
+    detail.textContent = failed.has(item.id) ? `${item.detail} Last try: ${failed.get(item.id)}` : item.detail;
+    text.append(title, detail);
+    row.append(mark, text);
+    list.append(row);
+  }
+  const needs = (id) => plan.items.some((item) => item.id === id && item.state === "manual");
+  document.querySelector("#auto-setup-qbit").hidden = !needs("connect:qbittorrent") && !form.elements.auto_qbit_password.value;
+  document.querySelector("#auto-setup-pulsarr").hidden = !needs("connect:pulsarr") && !form.elements.auto_pulsarr_key.value;
+  const { change = 0, manual = 0, error = 0 } = plan.counts || {};
+  pill.textContent = change ? `${change} to change` : (manual + error ? `${manual + error} need you` : "All set");
+  pill.classList.toggle("saved", !change && !manual && !error);
+  status.className = "nav-status " + (error ? "problem" : (change || manual ? "warning" : "ready"));
+  status.setAttribute("aria-label", pill.textContent);
+  updateApplyButton();
+}
+
+function updateApplyButton() {
+  const ticked = document.querySelectorAll("[data-setup-item]:checked").length;
+  const button = document.querySelector("#auto-setup-apply");
+  button.disabled = autoSetupBusy || ticked === 0;
+  button.textContent = ticked ? `Apply ${ticked} change${ticked === 1 ? "" : "s"}` : "Apply";
+}
+
+async function scanSetup() {
+  const result = document.querySelector("#auto-setup-result");
+  autoSetupBusy = true;
+  updateApplyButton();
+  setResult(result, "Looking at your apps…");
+  try {
+    renderSetupPlan(await requestJSON("/api/autosetup", autoSetupExtras()));
+    setResult(result, "");
+  } catch (error) {
+    setResult(result, error.message, "error");
+  } finally {
+    autoSetupBusy = false;
+    updateApplyButton();
+  }
+}
+
+document.querySelector("#auto-setup-scan").addEventListener("click", scanSetup);
+
+document.querySelector("#auto-setup-apply").addEventListener("click", async () => {
+  const chosen = Array.from(document.querySelectorAll("[data-setup-item]:checked")).map((box) => box.dataset.setupItem);
+  const result = document.querySelector("#auto-setup-result");
+  autoSetupBusy = true;
+  updateApplyButton();
+  setResult(result, "Setting things up…");
+  try {
+    const response = await requestJSON("/api/autosetup", Object.assign(autoSetupExtras(), { apply: chosen }));
+    const results = response.results || [];
+    renderSetupPlan(response, results);
+    const failed = results.filter((r) => !r.ok).length;
+    setResult(result, failed ? `${results.length - failed} done, ${failed} didn't work (see below).` : `Done: ${results.length} change${results.length === 1 ? "" : "s"} made.`,
+      failed ? "error" : "success");
+    form.elements.auto_qbit_password.value = "";
+    form.elements.auto_pulsarr_key.value = "";
+    await loadSettings();
+  } catch (error) {
+    setResult(result, error.message, "error");
+  } finally {
+    autoSetupBusy = false;
+    updateApplyButton();
+  }
+});
